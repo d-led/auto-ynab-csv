@@ -2,9 +2,11 @@ using System.ComponentModel;
 using System.Text;
 using AutoYnabCsv.Common;
 using AutoYnabCsv.Statements;
+using AutoYnabCsv.Ynab;
 using AutoYnabCsv.Ynab.Apply;
 using AutoYnabCsv.Ynab.Categorize;
 using AutoYnabCsv.Ynab.Contracts;
+using AutoYnabCsv.Ynab.Http;
 using AutoYnabCsv.Ynab.Reconcile;
 using AutoYnabCsv.Ynab.Report;
 using AutoYnabCsv.Ynab.Settings;
@@ -14,14 +16,15 @@ using ModelContextProtocol.Server;
 namespace AutoYnabCsv.Mcp;
 
 /// <summary>
-/// The plan and the bank exports as answers rather than as commands. Every tool here reads files that
+/// The plan and the bank exports as answers rather than as commands. Read-only tools read files that
 /// are already on disk: asking what a balance is costs no request, so the hourly allowance can never
-/// be the reason a question about money goes unanswered.
+/// be the reason a question about money goes unanswered. <c>ynab_update_memo</c> is the deliberate
+/// exception: a write, guarded by a preview and a journal, and the only tool that needs a token.
 /// </summary>
 [McpServerToolType]
 public static class YnabTools
 {
-    /// <summary>The variable the commands that talk to YNAB read; the tools here never do.</summary>
+    /// <summary>The variable the commands and the memo patch read; read-only tools never do.</summary>
     private const string TokenVariable = "YNAB_TOKEN";
 
     [McpServerTool(Name = "ynab_check")]
@@ -40,7 +43,7 @@ public static class YnabTools
         text.AppendLine($"server:   {Name()} {BuildStamp.Line(Version(), BuildStamp.Of())}");
         text.AppendLine(
             $"token:    {(TokenIsSet() ? $"{TokenVariable} is set" : $"{TokenVariable} is NOT set")}"
-                + " — these tools never need one; the commands that talk to YNAB do."
+                + " — read-only tools never need one; ynab_update_memo does."
         );
         text.AppendLine(
             $"settings: {settingsFile ?? YnabConfig.DefaultPath} — {SettingsSummary(settings)}"
@@ -186,19 +189,70 @@ public static class YnabTools
         string[]? expectedBalances = null
     )
     {
+        var reconciliation = ReconciliationOf(
+            snapshotFolder,
+            exportsFolder,
+            accounts,
+            ownIbans,
+            expectedBalances
+        );
+
+        return ReconcileReport.Markdown(
+            reconciliation,
+            CategoryProposals.For(reconciliation.Snapshot)
+        );
+    }
+
+    [McpServerTool(Name = "ynab_categorization")]
+    [Description(
+        "How much of the plan still needs a category: the uncategorized spending rows, their total, "
+            + "how many can be filed from the plan's own history confidently, and the largest rows that "
+            + "still need a decision. Reads the snapshot folder only — no request is made."
+    )]
+    public static string Categorization(
+        string snapshotFolder,
+        int largest = CategorizationSummary.LargestShown
+    ) => CategorizationSummary.Markdown(SnapshotStore.Load(snapshotFolder), largest);
+
+    [McpServerTool(Name = "ynab_catchup")]
+    [Description(
+        "How good the catch-up and reconciliation are: a one-screen verdict on balances, matched "
+            + "bank rows, missing and extra rows, duplicates, the dates where the ledgers diverge, "
+            + "unapproved/uncleared counts, and the historical adjustment balances to consolidate "
+            + "later. Offline; nothing is changed and no request is made."
+    )]
+    public static string CatchUp(
+        string snapshotFolder,
+        string exportsFolder,
+        string[]? accounts = null,
+        string[]? ownIbans = null,
+        string[]? expectedBalances = null,
+        int largest = CatchUpSummary.LargestShown
+    ) =>
+        CatchUpSummary.Markdown(
+            ReconciliationOf(snapshotFolder, exportsFolder, accounts, ownIbans, expectedBalances),
+            largest
+        );
+
+    private static Reconciliation ReconciliationOf(
+        string snapshotFolder,
+        string exportsFolder,
+        string[]? accounts,
+        string[]? ownIbans,
+        string[]? expectedBalances
+    )
+    {
         var config = YnabConfig.Load();
         var snapshot = SnapshotStore.Load(snapshotFolder);
         var statements = BankStatementReader.ReadFolder(exportsFolder);
 
-        var reconciliation = Reconciler.Of(
+        return Reconciler.Of(
             snapshot,
             statements,
             accounts is { Length: > 0 } ? Pairs(accounts) : config.Accounts,
             ownIbans is { Length: > 0 } ? Pairs(ownIbans) : config.OwnIbans,
             expectedBalances is { Length: > 0 } ? Amounts(expectedBalances) : Amounts(config.ExpectedBalances)
         );
-
-        return ReconcileReport.Markdown(reconciliation, CategoryProposals.For(snapshot));
     }
 
     [McpServerTool(Name = "ynab_plan")]
@@ -208,6 +262,113 @@ public static class YnabTools
     )]
     public static string Plan(string planPath, int largest = PlanSummary.LargestShown) =>
         PlanSummary.Markdown(PlanStore.Load(planPath), largest);
+
+    [McpServerTool(Name = "ynab_update_memo")]
+    [Description(
+        "Overwrite one transaction's memo in YNAB. Reads the transaction first, so the answer shows "
+            + "the old memo and the undo journal can restore it. Dry run unless apply=true; the only "
+            + "tool here that makes a request and needs YNAB_TOKEN. For many rows use the "
+            + "`auto-ynab-csv ynab enrich` command."
+    )]
+    public static async Task<string> UpdateMemo(
+        string transactionId,
+        string memo,
+        string? planId = null,
+        string? journalPath = null,
+        bool apply = false
+    )
+    {
+        if (string.IsNullOrWhiteSpace(transactionId))
+        {
+            throw new ArgumentException("transactionId is required.");
+        }
+
+        var (token, chosenPlan, journal) = MemoRequest(planId, journalPath);
+        using var http = new HttpClient();
+        var outcome = await MemoEnrichment.UpdateAsync(
+            chosenPlan,
+            transactionId,
+            memo,
+            Gateway(http, token),
+            journal,
+            apply
+        );
+
+        return MemoAnswer(chosenPlan, journal, memo, outcome, token);
+    }
+
+    private static (string Token, string Plan, string Journal) MemoRequest(
+        string? planId,
+        string? journalPath
+    )
+    {
+        var token = Environment.GetEnvironmentVariable(TokenVariable);
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new InvalidOperationException(
+                $"{TokenVariable} is not set; ynab_update_memo is the one tool that talks to YNAB."
+            );
+        }
+
+        var plan = planId ?? YnabConfig.Load().Plan;
+        if (string.IsNullOrWhiteSpace(plan))
+        {
+            throw new ArgumentException("No plan: pass planId or set plan= in accounts.txt.");
+        }
+
+        return (token, plan, journalPath ?? Path.Combine("artifacts", "ynab", "journal.jsonl"));
+    }
+
+    private static IYnabGateway Gateway(HttpClient http, string token) =>
+        new YnabApi(
+            http,
+            token,
+            new RequestBudget(ledgerPath: Path.Combine(UserData.Directory(), "ynab-requests.txt")),
+            waitWorthTaking: TimeSpan.FromMinutes(5)
+        );
+
+    /// <summary>The answer a preview, a no-op and an applied patch each deserve.</summary>
+    public static string MemoAnswer(
+        string planId,
+        string journal,
+        string memo,
+        MemoPatchOutcome outcome,
+        string token
+    )
+    {
+        var before = outcome.Before;
+        var text = new StringBuilder();
+        text.AppendLine($"# memo {StateOf(outcome)}");
+        text.AppendLine();
+        text.AppendLine($"plan:        {planId}");
+        text.AppendLine(
+            $"transaction: {before.Id} — {before.Date:yyyy-MM-dd} {before.AccountName} "
+                + $"{Table.Amount(before.Amount.Amount)} {before.Description}"
+        );
+        text.AppendLine($"was:         {before.Memo ?? "(empty)"}");
+        text.AppendLine($"now:         {memo}");
+        text.AppendLine(OutcomeLine(outcome, journal));
+
+        foreach (var problem in outcome.Result.Problems)
+        {
+            text.AppendLine($"problem:     {Secrets.Redact(problem, token)}");
+        }
+
+        return text.ToString();
+    }
+
+    private static string StateOf(MemoPatchOutcome outcome) =>
+        outcome.Same ? "already current"
+        : outcome.Applied ? "updated"
+        : outcome.Result.Problems.Count > 0 ? "failed"
+        : "preview";
+
+    private static string OutcomeLine(MemoPatchOutcome outcome, string journal) =>
+        outcome.Same ? "No request changed anything: the memo already says that."
+        : !outcome.Applied && outcome.Result.Problems.Count == 0
+            ? "Dry run — nothing was changed. Call again with apply=true to write the patch."
+        : outcome.Applied ? $"journal:     {journal}"
+        : "Not applied.";
 
     [McpServerTool(Name = "ynab_journal")]
     [Description(

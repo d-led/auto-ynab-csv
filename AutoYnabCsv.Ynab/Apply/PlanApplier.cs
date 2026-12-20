@@ -11,7 +11,8 @@ public sealed record ApplyResult(
     int Deleted,
     int Categorized,
     int Moved,
-    IReadOnlyList<string> Problems
+    IReadOnlyList<string> Problems,
+    int Updated = 0
 )
 {
     public bool Clean => Problems.Count == 0;
@@ -256,44 +257,22 @@ public static class PlanApplier
         var created = 0;
         var deleted = 0;
         var moved = 0;
+        var updated = 0;
 
         foreach (var entry in Journal.Read(journalPath).Reverse())
         {
             try
             {
-                switch (entry)
-                {
-                    case { Kind: JournalEntry.CreatedKind, TransactionId: { } id }:
-                        await gateway.DeleteAsync(planId, id, cancellationToken);
-                        deleted++;
-                        break;
-
-                    case { Kind: JournalEntry.DeletedKind, Deleted: { } gone }:
-                        // The import id the row had is the one its own deletion took away, so putting
-                        // it back has to cope with that id being held — the same way a create does.
-                        await WriteAsync(
-                            planId,
-                            new PlannedCreate(
-                                AccountId: gone.AccountId,
-                                AccountName: gone.AccountName,
-                                Date: gone.Date,
-                                Amount: gone.Amount,
-                                PayeeName: gone.PayeeName ?? string.Empty,
-                                Memo: gone.Memo ?? string.Empty,
-                                ImportId: gone.ImportId ?? string.Empty,
-                                CategoryId: gone.CategoryId
-                            ),
-                            gateway,
-                            cancellationToken
-                        );
-                        created++;
-                        break;
-
-                    case { Kind: JournalEntry.MovedKind, TransactionId: { } movedId, MovedFromAccountId: { } back }:
-                        await gateway.MoveAsync(planId, movedId, back, cancellationToken);
-                        moved++;
-                        break;
-                }
+                var (recreated, removed, returned, reverted) = await UndoOneAsync(
+                    entry,
+                    planId,
+                    gateway,
+                    cancellationToken
+                );
+                created += recreated;
+                deleted += removed;
+                moved += returned;
+                updated += reverted;
             }
             catch (YnabApiException exception)
             {
@@ -301,6 +280,100 @@ public static class PlanApplier
             }
         }
 
-        return new ApplyResult(created, 0, deleted, 0, moved, problems);
+        return new ApplyResult(created, 0, deleted, 0, moved, problems, updated);
+    }
+
+    private static async Task<(int Created, int Deleted, int Moved, int Updated)> UndoOneAsync(
+        JournalEntry entry,
+        string planId,
+        IYnabGateway gateway,
+        CancellationToken cancellationToken
+    ) =>
+        entry switch
+        {
+            { Kind: JournalEntry.CreatedKind, TransactionId: { } id } => await UndoCreateAsync(
+                planId,
+                id,
+                gateway,
+                cancellationToken
+            ),
+            { Kind: JournalEntry.DeletedKind, Deleted: { } gone } => await UndoDeleteAsync(
+                planId,
+                gone,
+                gateway,
+                cancellationToken
+            ),
+            { Kind: JournalEntry.MovedKind, TransactionId: { } movedId, MovedFromAccountId: { } back } =>
+                await UndoMoveAsync(planId, movedId, back, gateway, cancellationToken),
+            { Kind: JournalEntry.UpdatedKind, TransactionId: { } updatedId } => await UndoMemoAsync(
+                planId,
+                updatedId,
+                entry.MemoBefore ?? string.Empty,
+                gateway,
+                cancellationToken
+            ),
+            _ => (0, 0, 0, 0),
+        };
+
+    private static async Task<(int Created, int Deleted, int Moved, int Updated)> UndoCreateAsync(
+        string planId,
+        string id,
+        IYnabGateway gateway,
+        CancellationToken cancellationToken
+    )
+    {
+        await gateway.DeleteAsync(planId, id, cancellationToken);
+        return (0, 1, 0, 0);
+    }
+
+    private static async Task<(int Created, int Deleted, int Moved, int Updated)> UndoDeleteAsync(
+        string planId,
+        YnabTransaction gone,
+        IYnabGateway gateway,
+        CancellationToken cancellationToken
+    )
+    {
+        // The import id the row had is the one its own deletion took away, so putting it back has to
+        // cope with that id being held — the same way a create does.
+        await WriteAsync(
+            planId,
+            new PlannedCreate(
+                AccountId: gone.AccountId,
+                AccountName: gone.AccountName,
+                Date: gone.Date,
+                Amount: gone.Amount,
+                PayeeName: gone.PayeeName ?? string.Empty,
+                Memo: gone.Memo ?? string.Empty,
+                ImportId: gone.ImportId ?? string.Empty,
+                CategoryId: gone.CategoryId
+            ),
+            gateway,
+            cancellationToken
+        );
+        return (1, 0, 0, 0);
+    }
+
+    private static async Task<(int Created, int Deleted, int Moved, int Updated)> UndoMoveAsync(
+        string planId,
+        string movedId,
+        string back,
+        IYnabGateway gateway,
+        CancellationToken cancellationToken
+    )
+    {
+        await gateway.MoveAsync(planId, movedId, back, cancellationToken);
+        return (0, 0, 1, 0);
+    }
+
+    private static async Task<(int Created, int Deleted, int Moved, int Updated)> UndoMemoAsync(
+        string planId,
+        string updatedId,
+        string memoBefore,
+        IYnabGateway gateway,
+        CancellationToken cancellationToken
+    )
+    {
+        await gateway.UpdateMemoAsync(planId, updatedId, memoBefore, cancellationToken);
+        return (0, 0, 0, 1);
     }
 }

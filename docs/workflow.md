@@ -62,7 +62,9 @@ dotnet run --project AutoYnabCsv.ConsoleApp -- ynab reconcile \
 **Open `artifacts/ynab/today/reconcile.md` and read only the first table.** Nothing else in that file
 matters yet.
 
-**You are safe to walk away here.** This step only reads.
+**You are safe to walk away here.** This step only reads. In the editor, `ynab_catchup` answers the
+same question as a compact health summary (match rate, missing rows by month, divergence dates and
+adjustment balances), and `ynab_categorization` says how much spending still needs a category.
 
 *Cheaper check while you iterate:* `ynab balances` asks YNAB for the balance of every account — **one
 request** — and you compare it with the closing balance each export prints. A snapshot costs one
@@ -95,6 +97,18 @@ It prints one line: `created N, deleted N, categorized N, moved N`. That is your
 `--create` adds the rows over the API too. Reach for it only when a removal and an addition belong
 together: deleting one leg of a transfer also deletes the other, so the row that has to come back
 cannot wait for a manual import.
+
+To put the mail hints into memos of transactions already in the plan, run the enrichment pass:
+
+```bash
+dotnet run --project AutoYnabCsv.ConsoleApp -- ynab enrich \
+  --input ~/Downloads/ynab-20-12-2026            # dry run: shows was/now per row
+# add --apply to patch and journal
+```
+
+Only rows with mail evidence and a changed memo are touched. It stops early when the mailbox is
+unreadable; do not proceed without mail when the hints matter (`--no-index` uses the existing index
+without syncing).
 
 **Then go back to *The check* with a new folder name.** Never apply twice without checking in between —
 the second apply is working from a picture of the plan that no longer exists.
@@ -158,7 +172,8 @@ dotnet run --project AutoYnabCsv.ConsoleApp -- ynab undo \
   --journal artifacts/ynab/journal.jsonl --apply
 ```
 
-Undo replays the last apply backwards: it deletes what was created, recreates what was deleted, and moves rows back.
+Undo replays the last apply backwards: it deletes what was created, recreates what was deleted,
+moves rows back, and restores memos an enrich pass overwrote.
 
 ## What stays yours
 

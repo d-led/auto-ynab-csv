@@ -81,6 +81,11 @@ Without it the walk fails with *Operation not permitted*; nothing else in the pr
 sandboxed shell, including the one an editor may hand you, often has no such access — run the sync
 from your own terminal when it reports the folder as unreadable.
 
+`convert` and `ynab enrich` stop with exit code 2 before writing anything when the mailbox is not
+readable, and print the Full Disk Access hint. **Do not proceed with a conversion or enrichment
+without mail** when the hints matter: a silent fallback produces rows that look complete without
+evidence. `--no-index` is the explicit opt-out; it uses the existing index without syncing.
+
 ## The index, and when it is thrown away
 
 The index is one SQLite file — `~/Library/Application Support/auto-ynab-csv/mail-index.sqlite`

@@ -49,6 +49,38 @@ public class ReportServiceTest
     }
 
     [TestMethod]
+    public void EnrichReadsRowsWithoutWritingAReportAndCanSkipIndexing()
+    {
+        WithTempFolder(folder =>
+        {
+            var exports = Path.Combine(folder, "exports");
+            Directory.CreateDirectory(exports);
+            File.WriteAllText(
+                Path.Combine(exports, "dkb-giro.csv"),
+                TestHelpers.SampleTextOf("dkb-giro.csv")
+            );
+
+            var indexPath = Path.Combine(folder, "mail-index.sqlite");
+            using var index = MailIndexStore.Open(indexPath);
+            var context = ReportContext.For(
+                index,
+                indexPath,
+                new ExtractionRuleSet([]),
+                "test",
+                mailboxRoot: Path.Combine(folder, "no-mail"),
+                indexMail: false
+            );
+
+            var run = ReportService.Enrich(context, [exports]);
+
+            Assert.IsNull(run.Sync);
+            Assert.IsTrue(run.Banks.Count > 0, "the export produced enrichment rows");
+            Assert.IsTrue(run.Banks.SelectMany(bank => bank.Rows).All(row => row.MailCount == 0));
+            Assert.AreEqual(0, run.Skipped.Count);
+        });
+    }
+
+    [TestMethod]
     public void AnUnreadableMailboxIsReportedRatherThanStoppingTheReport()
     {
         WithTempFolder(folder =>

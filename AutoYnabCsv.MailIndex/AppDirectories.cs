@@ -1,23 +1,11 @@
+using AutoYnabCsv.Common;
+
 namespace AutoYnabCsv.MailIndex;
 
 /// <summary>Where this app keeps its data and its user-editable patterns, per operating system.</summary>
 public static class AppDirectories
 {
-    public static string DataDirectory()
-    {
-        var root =
-            OperatingSystem.IsMacOS() ? Path.Combine(Home(), "Library", "Application Support")
-            : OperatingSystem.IsWindows()
-                ? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)
-            : Path.Combine(
-                Environment.GetEnvironmentVariable("XDG_DATA_HOME")
-                    ?? Path.Combine(Home(), ".local", "share")
-            );
-
-        var directory = Path.Combine(root, "auto-ynab-csv");
-        Directory.CreateDirectory(directory);
-        return directory;
-    }
+    public static string DataDirectory() => UserData.Directory();
 
     public static string ConfigDirectory()
     {

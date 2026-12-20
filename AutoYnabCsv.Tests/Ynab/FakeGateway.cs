@@ -34,6 +34,16 @@ internal sealed class FakeGateway : IYnabGateway
         CancellationToken cancellationToken = default
     ) => Task.FromResult<IReadOnlyList<YnabTransaction>>([.. _transactions]);
 
+    public Task<YnabTransaction> TransactionAsync(
+        string planId,
+        string transactionId,
+        CancellationToken cancellationToken = default
+    ) =>
+        Task.FromResult(
+            _transactions.SingleOrDefault(transaction => transaction.Id == transactionId)
+                ?? throw new YnabApiException(HttpStatusCode.NotFound, "no such transaction")
+        );
+
     public Task<string> CreateAsync(string planId, PlannedCreate create, CancellationToken cancellationToken = default)
     {
         if (!_importIds.Add(create.ImportId))
@@ -93,6 +103,23 @@ internal sealed class FakeGateway : IYnabGateway
         string categoryId,
         CancellationToken cancellationToken = default
     ) => Task.CompletedTask;
+
+    public Task UpdateMemoAsync(
+        string planId,
+        string transactionId,
+        string memo,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var index = _transactions.FindIndex(transaction => transaction.Id == transactionId);
+        if (index < 0)
+        {
+            throw new YnabApiException(HttpStatusCode.NotFound, "no such transaction");
+        }
+
+        _transactions[index] = _transactions[index] with { Memo = memo };
+        return Task.CompletedTask;
+    }
 
     public Task MoveAsync(
         string planId,

@@ -18,7 +18,8 @@ public sealed record ReportContext(
     IMailFinder? Finder = null,
     IMailBodySource? Bodies = null,
     bool AllowRebuild = true,
-    bool FullReindex = false
+    bool FullReindex = false,
+    bool IndexMail = true
 )
 {
     public string MailboxRoot => Mailbox?.Root ?? "unavailable";
@@ -38,7 +39,8 @@ public sealed record ReportContext(
         string? mailboxRoot = null,
         ReportProgress? progress = null,
         bool allowRebuild = true,
-        bool fullReindex = false
+        bool fullReindex = false,
+        bool indexMail = true
     )
     {
         var mailbox = ReadableMailbox(mailboxRoot);
@@ -62,7 +64,8 @@ public sealed record ReportContext(
                 : null,
             search ? BodySource() : null,
             allowRebuild,
-            fullReindex
+            fullReindex,
+            indexMail
         );
     }
 
@@ -89,6 +92,14 @@ public sealed record ReportRun(
     SiteAudit Audit,
     MailSyncReport? Sync,
     MailSearchResult Search
+);
+
+/// <summary>The rows of an export with their mail context, without writing the report.</summary>
+public sealed record EnrichedRun(
+    IReadOnlyList<EnrichedBank> Banks,
+    MailSyncReport? Sync,
+    MailSearchResult Search,
+    IReadOnlyList<SkippedInput> Skipped
 );
 
 /// <summary>
@@ -146,21 +157,36 @@ public static class ReportService
     }
 
     /// <summary>
+    /// Reads the same rows a report would write, without producing the page: the command that
+    /// overwrites memos in YNAB needs the rows and the mail behind them, and nothing else.
+    /// </summary>
+    public static EnrichedRun Enrich(ReportContext context, IReadOnlyList<string> inputs)
+    {
+        var (banks, skipped) = BankSourceReader.Read(inputs);
+        var range = MailRange.Of(banks.SelectMany(bank => bank.Entries));
+
+        var sync = SyncMail(context, WindowFor(context, range));
+        var (mails, search) = Mails(context, banks, range);
+        var entries = banks.SelectMany(bank => bank.Entries).ToArray();
+        var correlations = Correlator.Match(entries, mails);
+
+        return new EnrichedRun(
+            EnrichedRows.Of(banks, correlations),
+            sync,
+            search,
+            skipped
+        );
+    }
+
+    /// <summary>
     /// Mail is indexed on demand: a conversion reads what could belong to a row — never further
     /// back than the exports reach, never further than what changed since the last run. No
-    /// readable mailbox is not an error, just no mail yet.
+    /// readable mailbox is not an error, just no mail yet; <c>--no-index</c> skips the sync on
+    /// purpose and uses whatever the index already holds.
     /// </summary>
     private static MailSyncReport? SyncMail(ReportContext context, DateTimeOffset? since)
     {
-        if (context.Mailbox is not { } mailbox)
-        {
-            return null;
-        }
-
-        // Stored facts built by other rules would all have to be read again — the whole mailbox, for
-        // facts about years nobody asked about. A short import can say no to that; the report then
-        // rests on exports and whatever the index already knows.
-        if (context.Index.Fingerprint != context.Rules.Fingerprint && !context.AllowRebuild)
+        if (!CanSync(context))
         {
             return null;
         }
@@ -169,7 +195,7 @@ public static class ReportService
         {
             return MailSyncService.Sync(
                 context.Index,
-                mailbox.Root,
+                context.Mailbox!.Root,
                 context.Rules,
                 since,
                 forceFull: context.FullReindex,
@@ -182,6 +208,15 @@ public static class ReportService
             return null;
         }
     }
+
+    /// <summary>
+    /// A sync needs an allowed mailbox and a rebuild the caller accepts; stored facts built by other
+    /// rules would all have to be read again, so a short import can say no to that.
+    /// </summary>
+    private static bool CanSync(ReportContext context) =>
+        context.IndexMail
+        && context.Mailbox is not null
+        && (context.AllowRebuild || context.Index.Fingerprint == context.Rules.Fingerprint);
 
     /// <summary>
     /// How far back the store has to be read: the exports' span with a margin, or the overlap since

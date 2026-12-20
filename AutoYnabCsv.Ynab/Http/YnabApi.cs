@@ -108,25 +108,23 @@ public sealed class YnabApi : IYnabGateway
         var query = $"since_date={since:yyyy-MM-dd}&until_date={until:yyyy-MM-dd}";
         var data = await SendAsync<TransactionsData>($"plans/{planId}/transactions?{query}", HttpMethod.Get, null, cancellationToken);
 
-        return
-        [
-            .. data.Transactions.Select(transaction => new YnabTransaction(
-                Id: transaction.Id,
-                Date: transaction.Date,
-                Amount: new Milliunits(transaction.Amount).ToMoney(),
-                AccountId: transaction.AccountId,
-                AccountName: transaction.AccountName,
-                PayeeId: transaction.PayeeId,
-                PayeeName: transaction.PayeeName,
-                CategoryId: transaction.CategoryId,
-                CategoryName: transaction.CategoryName,
-                Memo: transaction.Memo,
-                Cleared: IsCleared(transaction.Cleared),
-                Approved: transaction.Approved,
-                TransferAccountId: transaction.TransferAccountId,
-                ImportId: transaction.ImportId
-            ))
-        ];
+        return [.. data.Transactions.Select(TransactionOf)];
+    }
+
+    public async Task<YnabTransaction> TransactionAsync(
+        string planId,
+        string transactionId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var data = await SendAsync<TransactionData>(
+            $"plans/{planId}/transactions/{transactionId}",
+            HttpMethod.Get,
+            null,
+            cancellationToken
+        );
+
+        return TransactionOf(data.Transaction);
     }
 
     public async Task<string> CreateAsync(string planId, PlannedCreate create, CancellationToken cancellationToken = default)
@@ -167,23 +165,7 @@ public sealed class YnabApi : IYnabGateway
             cancellationToken
         );
 
-        var gone = data.Transaction;
-        return new YnabTransaction(
-            gone.Id,
-            gone.Date,
-            new Milliunits(gone.Amount).ToMoney(),
-            gone.AccountId,
-            gone.AccountName,
-            gone.PayeeId,
-            gone.PayeeName,
-            gone.CategoryId,
-            gone.CategoryName,
-            gone.Memo,
-            IsCleared(gone.Cleared),
-            gone.Approved,
-            gone.TransferAccountId,
-            gone.ImportId
-        );
+        return TransactionOf(data.Transaction);
     }
 
     public async Task CategorizeAsync(
@@ -194,6 +176,22 @@ public sealed class YnabApi : IYnabGateway
     )
     {
         var body = new { transaction = new { category_id = categoryId } };
+        await SendAsync<TransactionData>(
+            $"plans/{planId}/transactions/{transactionId}",
+            HttpMethod.Patch,
+            body,
+            cancellationToken
+        );
+    }
+
+    public async Task UpdateMemoAsync(
+        string planId,
+        string transactionId,
+        string memo,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var body = new { transaction = new { memo = Capped(memo) } };
         await SendAsync<TransactionData>(
             $"plans/{planId}/transactions/{transactionId}",
             HttpMethod.Patch,
@@ -267,6 +265,24 @@ public sealed class YnabApi : IYnabGateway
         var envelope = await response.Content.ReadFromJsonAsync<Envelope<T>>(Json, cancellationToken);
         return envelope?.Data ?? throw new YnabApiException(response.StatusCode, "the answer had no data");
     }
+
+    private static YnabTransaction TransactionOf(TransactionDto transaction) =>
+        new(
+            Id: transaction.Id,
+            Date: transaction.Date,
+            Amount: new Milliunits(transaction.Amount).ToMoney(),
+            AccountId: transaction.AccountId,
+            AccountName: transaction.AccountName,
+            PayeeId: transaction.PayeeId,
+            PayeeName: transaction.PayeeName,
+            CategoryId: transaction.CategoryId,
+            CategoryName: transaction.CategoryName,
+            Memo: transaction.Memo,
+            Cleared: IsCleared(transaction.Cleared),
+            Approved: transaction.Approved,
+            TransferAccountId: transaction.TransferAccountId,
+            ImportId: transaction.ImportId
+        );
 
     /// <summary>YNAB says <c>cleared</c>, <c>uncleared</c> or <c>reconciled</c> — never true or false.</summary>
     private static bool IsCleared(string? state) =>

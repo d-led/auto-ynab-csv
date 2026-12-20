@@ -1,4 +1,8 @@
+using System.Reflection;
 using AutoYnabCsv.MailIndex;
+using AutoYnabCsv.MailIndex.Extraction;
+using AutoYnabCsv.MailIndex.Index;
+using AutoYnabCsv.MailIndex.Web;
 using AutoYnabCsv.Statements;
 using AutoYnabCsv.Ynab;
 using AutoYnabCsv.Ynab.Apply;
@@ -54,6 +58,7 @@ public static class YnabCli
                 "reconcile" => Reconcile(options),
                 "apply" => await ApplyAsync(options),
                 "import" => await ImportAsync(options),
+                "enrich" => await EnrichAsync(options),
                 "undo" => await UndoAsync(options),
                 _ => Unknown(command),
             };
@@ -275,6 +280,210 @@ public static class YnabCli
         return result.Clean ? 0 : 1;
     }
 
+    /// <summary>
+    /// Overwrites the memo of transactions already in the plan with the mail-backed memo the exports
+    /// produce. Only rows with mail evidence are candidates: a row without mail keeps whatever was
+    /// already there. Dry run by default; <c>--apply</c> patches and journals.
+    /// </summary>
+    private static async Task<int> EnrichAsync(YnabOptions options)
+    {
+        var input = options.Required("input");
+        var noIndex = options.Has("no-index");
+        var search = options.Has("search");
+        var indexPath = MailIndexStore.DefaultPath();
+
+        using var index = MailIndexStore.Open(indexPath);
+        var rules = RuleSetLoader.Load();
+        var version =
+            Assembly.GetEntryAssembly()
+                ?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+                ?.InformationalVersion ?? "dev";
+        var context = ReportContext.For(
+            index,
+            indexPath,
+            rules,
+            version,
+            searchMail: search,
+            progress: ConsoleReportProgress.Hooks,
+            indexMail: !noIndex
+        );
+
+        if (!noIndex && context.Mailbox is null)
+        {
+            Console.Error.WriteLine(MailAccessHint.Unreadable);
+            return 2;
+        }
+
+        var inputs = BankSourceReader.Expand(input).ToArray();
+        if (inputs.Length == 0)
+        {
+            Console.Error.WriteLine($"No bank export in {input}");
+            return 1;
+        }
+
+        var run = ReportService.Enrich(context, inputs);
+        if (run.Banks.Count == 0)
+        {
+            Console.Error.WriteLine($"No bank export in {input} could be read");
+            return 1;
+        }
+
+        using var http = new HttpClient();
+        var gateway = Gateway(http, Console.WriteLine);
+        var settings = YnabConfig.Load();
+        var planId = await ChosenPlanAsync(gateway, options);
+        var accounts = await gateway.AccountsAsync(planId);
+
+        var statements = new List<BankStatement>();
+        foreach (var bank in run.Banks)
+        {
+            var statement = BankStatementReader.TryRead(bank.File);
+            if (statement is null)
+            {
+                Console.Error.WriteLine($"Could not read bank export: {bank.File}");
+                return 1;
+            }
+
+            statements.Add(statement);
+        }
+
+        var mapping = AccountMappingResolver.Resolve(
+            statements,
+            accounts,
+            MergedOverrides(settings, options)
+        );
+        if (mapping.Unresolved.Count > 0)
+        {
+            foreach (var statement in mapping.Unresolved)
+            {
+                Console.Error.WriteLine(
+                    $"Unresolved export: {statement.Label} ({Path.GetFileName(statement.SourceFile)}) — "
+                        + $"add `account={statement.Label}=<id>` to {YnabConfig.DefaultPath} or pass --account"
+                );
+            }
+
+            return 1;
+        }
+
+        var accountByFile = mapping.Assignments.ToDictionary(
+            assignment => Path.GetFullPath(assignment.Statement.SourceFile),
+            assignment => assignment.Account,
+            StringComparer.Ordinal
+        );
+        var memoRows = run
+            .Banks.SelectMany(bank =>
+                bank.Rows.Select(row => MemoRow(bank, row, accountByFile[Path.GetFullPath(bank.File)]))
+            )
+            .ToArray();
+
+        if (memoRows.Length == 0)
+        {
+            Console.WriteLine("No bank rows to enrich.");
+            return 0;
+        }
+
+        var transactions = await TransactionsFor(planId, gateway, memoRows);
+        var updates = MemoEnrichment.Plan(memoRows, accounts, transactions);
+
+        if (updates.Count == 0)
+        {
+            Console.WriteLine("No memo updates: no matched transaction has mail-backed changes.");
+            return 0;
+        }
+
+        PrintMemoUpdates(updates);
+        Console.WriteLine();
+
+        if (!options.Has("apply"))
+        {
+            Console.WriteLine(
+                $"Dry run — {updates.Count} memo(s) would be overwritten. Add `--apply` to write them."
+            );
+            return 0;
+        }
+
+        var journal = options.Or("journal", "artifacts/ynab/journal.jsonl");
+        var result = await MemoEnrichment.ApplyAsync(planId, updates, gateway, journal);
+        Console.WriteLine($"updated {result.Updated} memo(s); journal {journal}");
+
+        foreach (var problem in result.Problems)
+        {
+            Console.Error.WriteLine($"problem: {Secrets.Redact(problem, Token())}");
+        }
+
+        return result.Clean ? 0 : 1;
+    }
+
+    private static MemoBankRow MemoRow(EnrichedBank bank, EnrichedRow row, YnabAccount account) =>
+        new(
+            account.Id,
+            bank.File,
+            row.Entry.Index,
+            row.Entry.Date,
+            new Money(row.Entry.IsInflow ? row.Entry.Amount : -row.Entry.Amount),
+            row.Entry.Payee,
+            row.Entry.Memo,
+            row.Memo,
+            row.MailCount
+        );
+
+    private static async Task<IReadOnlyList<YnabTransaction>> TransactionsFor(
+        string planId,
+        IYnabGateway gateway,
+        IReadOnlyList<MemoBankRow> rows
+    )
+    {
+        var first = rows.Min(row => row.Date);
+        var last = rows.Max(row => row.Date);
+        var transactions = new List<YnabTransaction>();
+
+        for (
+            var month = new DateOnly(first.Year, first.Month, 1);
+            month <= new DateOnly(last.Year, last.Month, 1);
+            month = month.AddMonths(1)
+        )
+        {
+            transactions.AddRange(
+                await gateway.TransactionsAsync(planId, month, month.AddMonths(1).AddDays(-1))
+            );
+        }
+
+        return [.. transactions.DistinctBy(transaction => transaction.Id)];
+    }
+
+    private static void PrintMemoUpdates(IReadOnlyList<MemoUpdate> updates)
+    {
+        foreach (var update in updates)
+        {
+            Console.WriteLine(
+                $"update  {update.Transaction.Date:yyyy-MM-dd} {update.Transaction.AccountName,-20} "
+                    + $"{update.Transaction.Amount,10:0.00}  {update.Transaction.Description}"
+            );
+            Console.WriteLine($"  was: {update.Transaction.Memo ?? "(empty)"}");
+            Console.WriteLine($"  now: {update.Memo}");
+        }
+    }
+
+    private static IReadOnlyDictionary<string, string> MergedOverrides(
+        YnabConfig settings,
+        YnabOptions options
+    )
+    {
+        var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var pair in settings.Accounts)
+        {
+            merged[pair.Key] = pair.Value;
+        }
+
+        foreach (var pair in Overrides(options))
+        {
+            merged[pair.Key] = pair.Value;
+        }
+
+        return merged;
+    }
+
     private static async Task<int> UndoAsync(YnabOptions options)
     {
         var journal = options.Required("journal");
@@ -349,7 +558,14 @@ public static class YnabCli
 
     private static void Report(ApplyResult result)
     {
-        Console.WriteLine($"created {result.Created}, deleted {result.Deleted}, categorized {result.Categorized}, moved {result.Moved}");
+        var line =
+            $"created {result.Created}, deleted {result.Deleted}, categorized {result.Categorized}, moved {result.Moved}";
+        if (result.Updated > 0)
+        {
+            line += $", updated {result.Updated}";
+        }
+
+        Console.WriteLine(line);
 
         foreach (var problem in result.Problems)
         {
@@ -493,6 +709,12 @@ public static class YnabCli
             return requested!;
         }
 
+        var configured = YnabConfig.Load().Plan;
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return configured!;
+        }
+
         var plans = await gateway.PlansAsync();
         return plans.Count == 1
             ? plans[0].Id
@@ -566,13 +788,14 @@ public static class YnabCli
         Console.WriteLine("  reconcile  Hold the export against the plan; write the report and the repair plan.");
         Console.WriteLine("  apply      Show the repair plan; with --apply, carry it out and journal it.");
         Console.WriteLine("  import     Import the CSV files a plan wrote, with the account chosen per file.");
+        Console.WriteLine("  enrich     Overwrite matched memos with mail hints from the exports; --apply writes them.");
         Console.WriteLine("  undo       Reverse what a journal lists; needs --apply.");
         Console.WriteLine();
         Console.WriteLine("Options:");
         Console.WriteLine("  --out DIR            Where the snapshot or the report goes.");
         Console.WriteLine("  --snapshot DIR       The folder holding snapshot.json (default: the working directory).");
-        Console.WriteLine("  --input FOLDER       The folder of bank exports to reconcile.");
-        Console.WriteLine("  --plan ID            The plan (default: the only one the token sees).");
+        Console.WriteLine("  --input FOLDER       The folder of bank exports to reconcile or enrich.");
+        Console.WriteLine("  --plan ID            The plan (default: plan in accounts.txt, then the only one the token sees).");
         Console.WriteLine("  --since YYYY-MM-DD   First day of the snapshot (default: 2024-01-01).");
         Console.WriteLine("  --account L=ID       Pair an export label with a plan account; may repeat.");
         Console.WriteLine("  --own-iban L=IBAN    An account number an export never prints; may repeat.");
@@ -582,6 +805,8 @@ public static class YnabCli
         Console.WriteLine("  --apply              Do it; without it, every changing command is a dry run.");
         Console.WriteLine("  --csv DIR            Where the rows to add are written for importing (free of charge).");
         Console.WriteLine("  --create             Add the rows through the API as well, instead of importing them.");
+        Console.WriteLine("  --search             Let enrich search the mailbox for rows the index cannot explain.");
+        Console.WriteLine("  --no-index           Use the existing mail index without syncing the mailbox.");
         Console.WriteLine("  --no-balance-repair  Leave the ledger alone; only report.");
         Console.WriteLine("  --no-categorize      Do not carry the category proposals into the plan.");
         Console.WriteLine("  --no-duplicates      Leave duplicated transactions where they are.");

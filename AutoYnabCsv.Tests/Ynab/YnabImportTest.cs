@@ -151,6 +151,23 @@ public sealed class YnabImportTest
     }
 
     [TestMethod]
+    public void AQuotedMemoWithCommasIsReadAsOneField()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"import-{Guid.NewGuid():N}");
+        var plan = CsvImport.Plan(
+            "plan-1",
+            new Dictionary<string, string> { ["Giro Emergency"] = "a-emergency" },
+            [File("Giro Emergency", ("2026-10-01", "Amazon", "Order 303 · Kabel, 3,50 €, Set", -25.99m))]
+        );
+        PlanCsv.Write(plan, folder);
+
+        var row = CsvImport.Read(folder).Single().Rows.Single();
+
+        Assert.AreEqual("Order 303 · Kabel, 3,50 €, Set", row.Memo);
+        Assert.AreEqual(-25.99m, row.Amount);
+    }
+
+    [TestMethod]
     public void TheCommandItPrintsIsTheOneThatAsksNoQuestions()
     {
         var files = new[] { File("Giro Emergency", ("2026-10-01", "DKB AG", "", -0.01m)) };

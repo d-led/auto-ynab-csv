@@ -28,6 +28,13 @@ public interface IYnabGateway
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>Reads one transaction, so a patch can say what its memo was before.</summary>
+    Task<YnabTransaction> TransactionAsync(
+        string planId,
+        string transactionId,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Creates one transaction and returns its id; a repeated import id returns the first one.</summary>
     Task<string> CreateAsync(string planId, Apply.PlannedCreate create, CancellationToken cancellationToken = default);
 
@@ -38,6 +45,14 @@ public interface IYnabGateway
         string planId,
         string transactionId,
         string categoryId,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Overwrites one transaction's memo, keeping everything else about it.</summary>
+    Task UpdateMemoAsync(
+        string planId,
+        string transactionId,
+        string memo,
         CancellationToken cancellationToken = default
     );
 

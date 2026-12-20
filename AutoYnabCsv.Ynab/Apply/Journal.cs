@@ -16,13 +16,15 @@ public sealed record JournalEntry(
     string? TransactionId,
     PlannedCreate? Created,
     YnabTransaction? Deleted,
-    string? MovedFromAccountId = null
+    string? MovedFromAccountId = null,
+    string? MemoBefore = null
 )
 {
     public const string CreatedKind = "created";
     public const string DeletedKind = "deleted";
     public const string CategorizedKind = "categorized";
     public const string MovedKind = "moved";
+    public const string UpdatedKind = "updated";
 }
 
 public static class Journal

@@ -24,13 +24,27 @@ public static class BuildStamp
     public static DateTimeOffset? Of() => WrittenAt(Location());
 
     /// <summary>
-    /// The file this process runs from: the program itself once published as one file, and the assembly
-    /// under <c>dotnet run</c>, where the process is the host and its timestamp belongs to the SDK.
+    /// The file this process runs from: the assembly under <c>dotnet run</c>, where the process is the
+    /// host and its timestamp belongs to the SDK, and the program itself once published as one file,
+    /// where the assembly has no file of its own.
     /// </summary>
-    public static string? Location() =>
-        Assembly.GetEntryAssembly()?.Location is { Length: > 0 } assembly
-            ? assembly
-            : Environment.ProcessPath;
+    public static string? Location()
+    {
+        var assembly = Assembly.GetEntryAssembly();
+        if (assembly is not null)
+        {
+            var besideTheApp = Path.Combine(
+                AppContext.BaseDirectory,
+                assembly.GetName().Name + ".dll"
+            );
+            if (File.Exists(besideTheApp))
+            {
+                return besideTheApp;
+            }
+        }
+
+        return Environment.ProcessPath;
+    }
 
     /// <summary>When a file was written, or nothing when there is no such file to ask.</summary>
     public static DateTimeOffset? WrittenAt(string? path) =>

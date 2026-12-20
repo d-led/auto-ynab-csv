@@ -1,5 +1,6 @@
 using AutoYnabCsv.Mcp;
 using AutoYnabCsv.Ynab.Apply;
+using AutoYnabCsv.Ynab.Contracts;
 using AutoYnabCsv.Ynab.Snapshot;
 
 namespace Tests.Ynab;
@@ -30,7 +31,8 @@ public class YnabToolsTest
             var answer = YnabTools.Check(settingsFile: NoSettings());
 
             StringAssert.Contains(answer, "YNAB_TOKEN is set");
-            StringAssert.Contains(answer, "these tools never need one");
+            StringAssert.Contains(answer, "read-only tools never need one");
+            StringAssert.Contains(answer, "ynab_update_memo");
             Assert.IsFalse(answer.Contains(token, StringComparison.Ordinal), "the value stays in the environment");
         }
         finally
@@ -190,6 +192,41 @@ public class YnabToolsTest
     }
 
     [TestMethod]
+    public void CategorizationIsAnsweredFromASnapshotOffline()
+    {
+        var folder = TempFolder();
+        SnapshotStore.Save(
+            Sample.Snapshot(Sample.T("t1", "2026-10-01", -25m, "Shop")),
+            folder
+        );
+
+        var answer = YnabTools.Categorization(folder);
+
+        StringAssert.Contains(answer, "# Categorization — Household");
+        StringAssert.Contains(answer, "1 spending transaction(s) still need a category");
+    }
+
+    [TestMethod]
+    public void CatchUpIsAnsweredFromASnapshotAndTheExports()
+    {
+        var snapshot = TempFolder();
+        var exports = TempFolder();
+        SnapshotStore.Save(Sample.Snapshot(), snapshot);
+        ExportFixture.Write(exports, "19-10-2026_Umsatzliste_Girokonto_DE00000000000000000002.csv", ExportFixture.DkbGiro());
+
+        var answer = YnabTools.CatchUp(
+            snapshot,
+            exports,
+            accounts: ["Girokonto · 0002=acc-giro"],
+            expectedBalances: ["Girokonto · 0002=1.234,50"]
+        );
+
+        StringAssert.Contains(answer, "# Catch-up — Household");
+        StringAssert.Contains(answer, "Girokonto · 0002");
+        StringAssert.Contains(answer, "Status:");
+    }
+
+    [TestMethod]
     public void APlanFileIsAnsweredAsTables()
     {
         var path = Path.Combine(TempFolder(), "plan.json");
@@ -219,6 +256,119 @@ public class YnabToolsTest
         Journal.Append(path, new JournalEntry(DateTimeOffset.UnixEpoch, JournalEntry.CreatedKind, "one row", null, null, null));
 
         StringAssert.Contains(YnabTools.JournalSummaryOf(path), "1 created");
+    }
+
+    [TestMethod]
+    public void AMemoPreviewShowsTheOldAndNewMemoWithoutClaimingItChanged()
+    {
+        var answer = YnabTools.MemoAnswer(
+            "plan-1",
+            "journal.jsonl",
+            "new memo",
+            Outcome(same: false, applied: false),
+            "secret"
+        );
+
+        StringAssert.Contains(answer, "# memo preview");
+        StringAssert.Contains(answer, "was:         old memo");
+        StringAssert.Contains(answer, "now:         new memo");
+        StringAssert.Contains(answer, "Dry run");
+        Assert.IsFalse(answer.Contains("journal:", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void AnAppliedMemoNamesTheJournalAndShowsTheNewMemo()
+    {
+        var answer = YnabTools.MemoAnswer(
+            "plan-1",
+            "journal.jsonl",
+            "new memo",
+            Outcome(same: false, applied: true),
+            "secret"
+        );
+
+        StringAssert.Contains(answer, "# memo updated");
+        StringAssert.Contains(answer, "journal:     journal.jsonl");
+    }
+
+    [TestMethod]
+    public void AnUnchangedMemoSaysThatNothingWasPatched()
+    {
+        var answer = YnabTools.MemoAnswer(
+            "plan-1",
+            "journal.jsonl",
+            "old memo",
+            Outcome(same: true, applied: false),
+            "secret"
+        );
+
+        StringAssert.Contains(answer, "# memo already current");
+        StringAssert.Contains(answer, "already says that");
+    }
+
+    [TestMethod]
+    public void ARefusedMemoPatchReportsTheProblemAndRedactsTheToken()
+    {
+        var answer = YnabTools.MemoAnswer(
+            "plan-1",
+            "journal.jsonl",
+            "new memo",
+            Outcome(same: false, applied: false, problem: "refused for secret"),
+            "secret"
+        );
+
+        StringAssert.Contains(answer, "# memo failed");
+        StringAssert.Contains(answer, "Not applied");
+        StringAssert.Contains(answer, "problem:");
+        Assert.IsFalse(answer.Contains("secret", StringComparison.Ordinal), "a token never leaks into an answer");
+    }
+
+    private static MemoPatchOutcome Outcome(
+        bool same,
+        bool applied,
+        string? problem = null
+    ) =>
+        new(
+            new YnabTransaction(
+                "t-1",
+                new DateOnly(2026, 10, 23),
+                new Money(-19.71m),
+                "acc-giro",
+                "Girokonto · 0001",
+                PayeeId: null,
+                PayeeName: "PayPal",
+                CategoryId: null,
+                CategoryName: null,
+                Memo: "old memo",
+                Cleared: true,
+                Approved: false,
+                TransferAccountId: null,
+                ImportId: null
+            ),
+            same,
+            applied,
+            new MemoEnrichResult(applied ? 1 : 0, problem is null ? [] : [problem])
+        );
+
+    [TestMethod]
+    [DoNotParallelize] // the environment is the process's, not the test's
+    public async Task AMemoPatchWithoutATokenSaysWhatIsMissing()
+    {
+        var before = Environment.GetEnvironmentVariable("YNAB_TOKEN");
+        Environment.SetEnvironmentVariable("YNAB_TOKEN", null);
+
+        try
+        {
+            var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                YnabTools.UpdateMemo("t-1", "new memo", planId: "plan-1")
+            );
+
+            StringAssert.Contains(failure.Message, "YNAB_TOKEN is not set");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("YNAB_TOKEN", before);
+        }
     }
 
     private static string TempFolder()

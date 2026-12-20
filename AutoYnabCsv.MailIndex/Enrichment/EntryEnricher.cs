@@ -22,7 +22,14 @@ public static class EntryEnricher
     /// </summary>
     public const int MaxMemoLength = 500;
 
-    private const int MaxItems = 3;
+    private const int MaxItems = 6;
+
+    /// <summary>
+    /// A multi-item parcel shortens each long title so several products fit in one memo; a single
+    /// product keeps its whole title.
+    /// </summary>
+    private const int MaxItemLength = 60;
+
     private const string Separator = " · ";
     private const string Cut = "…";
 
@@ -124,29 +131,52 @@ public static class EntryEnricher
             .OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var listed = WholeTitles(bought).Take(MaxItems).ToArray();
+        var products = Products(bought);
+        var listed = products
+            .Take(MaxItems)
+            .Select(name => products.Count > 1 ? Brief(name) : name)
+            .ToArray();
 
         if (listed.Length > 0)
         {
             yield return string.Join(Separator, listed);
         }
 
-        if (bought.Length > listed.Length)
+        if (products.Count > listed.Length)
         {
-            yield return $"+{bought.Length - listed.Length} more";
+            yield return $"+{products.Count - listed.Length} more";
         }
     }
 
     /// <summary>
     /// A shop shortens a title where it has no room — "Hoffenbach Magnetic Child…" in a subject —
-    /// and prints it whole further down the mail. A name cut short is only worth a memo when
-    /// nothing whole was found, so it is dropped rather than listed beside the full one.
+    /// and prints it whole further down the mail. When a whole title exists the abbreviated subject
+    /// copies are that same product, not extra products, so only whole titles are counted and listed.
     /// </summary>
-    private static IReadOnlyList<string> WholeTitles(IReadOnlyList<string> names) =>
-        names.Any(name => !CutShort(name)) ? names.Where(name => !CutShort(name)).ToArray() : names;
+    private static IReadOnlyList<string> Products(IReadOnlyList<string> names)
+    {
+        var whole = names.Where(name => !CutShort(name)).ToArray();
+        return whole.Length > 0 ? whole : names;
+    }
 
     private static bool CutShort(string name) =>
         name.EndsWith('…') || name.EndsWith("...", StringComparison.Ordinal);
+
+    private static string Brief(string name) =>
+        name.Length <= MaxItemLength ? name : CutAtWord(name);
+
+    private static string CutAtWord(string name)
+    {
+        var room = MaxItemLength - Cut.Length;
+        var head = name[..room];
+        var space = head.LastIndexOf(' ');
+        if (space > room / 2)
+        {
+            head = head[..space];
+        }
+
+        return head.TrimEnd(' ', ',', ';', '·', '|', '-') + Cut;
+    }
 
     /// <summary>
     /// A memo is read on a phone in a bank app: a URL is noise there, and a link is not something

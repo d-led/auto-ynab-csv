@@ -56,6 +56,11 @@ auto-ynab-csv convert --input {folder-of-exports}
 Add `--search` to let the conversion look in the mailbox for the entries the index cannot explain,
 including messages that were never downloaded.
 
+A conversion stops with exit code 2 before writing a report when the mailbox is not readable, and
+prints how to grant Full Disk Access. **Do not proceed without mail** when the memos matter: the
+rows would look complete but carry no hints or evidence. `--no-index` is the explicit opt-out — it
+uses whatever the existing index already holds without syncing the mailbox.
+
 ## GUI Usage
 
 Drop the exported CSV files onto the app window. The report is written next to them, in
@@ -156,7 +161,9 @@ exports alone, and the run says which half is missing instead of pretending.
    ```
 
    A memo is only filled with what the mail proves: without a confident match the row stays
-exactly as the bank wrote it.
+exactly as the bank wrote it. A multi-item parcel lists up to six products; long titles are
+shortened so several fit in one memo, while a single product keeps its whole title. Commas inside
+product names are quoted like any other CSV field.
 
    Money moving between two of your own exported accounts is named after the account on the
    other side of the crossing, and not after whoever the bank printed: the arrival reads
@@ -372,6 +379,23 @@ auto-ynab-csv ynab apply --plan artifacts/ynab/plan.json --apply            # de
 auto-ynab-csv ynab apply --plan artifacts/ynab/plan.json --apply --create   # also add rows over the API
 ```
 
+### Overwriting memos with the mail hints
+
+For rows already in the plan, `ynab enrich` recomputes the mail-backed memo from the same exports
+and overwrites the live transaction's memo with it. Only rows with mail evidence are candidates,
+and an unchanged memo is skipped:
+
+```shell
+auto-ynab-csv ynab enrich --input ~/Downloads/ynab-20-12-2026          # dry run: shows was/now
+auto-ynab-csv ynab enrich --input ~/Downloads/ynab-20-12-2026 --apply  # patches and journals
+```
+
+It reads the export's account mapping from `accounts.txt` or `--account`, matches rows to
+transactions by account, day and amount, and writes an `updated` journal entry before each PATCH —
+so `ynab undo --journal artifacts/ynab/journal.jsonl --plan-id <id> --apply` restores the old memos.
+Like `convert`, it fails early when the mailbox is unreadable; `--no-index` uses the existing index
+without syncing, and `--search` adds the mailbox lookup for rows the index cannot explain.
+
 `--create` exists for the one case where the two must happen together: deleting one leg of a transfer
 takes the other leg with it, and the row written back afterwards cannot wait for a manual import. Use
 it when the plan's additions are repairs to its own removals; import the rest.
@@ -534,10 +558,12 @@ over MCP rather than as more commands.
 
    It lands in `AutoYnabCsv.Mcp/bin/Debug/net11.0/auto-ynab-csv-mcp.dll`. If that file is missing the
    server shows as failed in the editor with "no such file" — build it.
-2. **Something to read.** Every tool reports on files the console app produced earlier, so run
+2. **Something to read.** The read-only tools report on files the console app produced earlier, so run
    `ynab snapshot` (and `ynab reconcile`, `ynab plan`, `ynab apply`) at least once. The default
    locations are `artifacts/ynab/<stamp>/` and `artifacts/ynab/journal-*.jsonl`; both are git-ignored
-   and never committed.
+   and never committed. `ynab_update_memo` is the one write tool; it needs `YNAB_TOKEN` and a plan
+   (`planId` or the `plan=` line in `accounts.txt`). `ynab_update_memo` is the one write tool; it needs `YNAB_TOKEN` and a plan
+   (`planId` or the `plan=` line in `accounts.txt`).
 3. **Your account mapping, one file, outside the repository.** The same file `scripts/check.sh` reads:
 
    ```shell
@@ -622,18 +648,24 @@ server reports, says how old it is.
 | `ynab_accounts` | `snapshotFolder` | the accounts of a snapshot and the balance each holds |
 | `ynab_exports` | `exportsFolder` | what a folder of exports contains: account, period, declared balance, rows |
 | `ynab_reconcile` | `snapshotFolder`, `exportsFolder`, optional `accounts` / `ownIbans` / `expectedBalances` | the full report: balances, missing and extra rows, where the ledgers diverge |
+| `ynab_catchup` | `snapshotFolder`, `exportsFolder`, optional `accounts` / `ownIbans` / `expectedBalances` / `largest` | one-screen catch-up health: verdict, match rate, balance differences, missing/extra rows by month, divergence dates, unapproved/uncleared counts, adjustment balances to consolidate later |
+| `ynab_categorization` | `snapshotFolder`, optional `largest` | how much spending still has no category, what history can file confidently, and the largest rows still needing a decision |
 | `ynab_plan` | `planPath`, optional `largest` | a repair plan as tables instead of JSON — add, move, remove |
 | `ynab_journal` | `journalPath`, optional `newest` | what an apply did, counted and listed |
+| `ynab_update_memo` | `transactionId`, `memo`, optional `planId` / `journalPath` / `apply` | preview or patch one transaction's memo; needs `YNAB_TOKEN`, dry run unless `apply=true` |
 
-`ynab_reconcile` takes only the two folders when your settings file is in place; the three optional
-arguments (`["Girokonto · 0002=<id>", …]`) override what the file says for one call.
+`ynab_reconcile` and `ynab_catchup` take only the two folders when your settings file is in place;
+the three optional arguments (`["Girokonto · 0002=<id>", …]`) override what the file says for one
+call. `ynab_catchup` only reports the historical adjustment balances; consolidating them remains a
+separate step.
 
 ### What it will not do
 
-Nothing here writes, and nothing here calls the API: no tool creates, moves or deletes a transaction,
-and none of them spends a request from the hourly allowance. Reading the plan and writing changes stay
-in the console app, where the allowance and the `--apply` gate already live. The server only reads
-files under the paths you hand it.
+The read-only tools never write and never call the API: no tool creates, moves or deletes a
+transaction, and none of them spends a request from the hourly allowance. `ynab_update_memo` is the
+single deliberate exception: it reads the transaction to show the old memo, patches only its memo
+when `apply=true`, and journals the previous value for `ynab undo`. It needs `YNAB_TOKEN`; for many
+rows use `auto-ynab-csv ynab enrich`, which computes them from the mail evidence first.
 
 ## Structure
 

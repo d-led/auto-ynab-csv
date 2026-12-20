@@ -50,7 +50,10 @@ internal static class Sample
         decimal amount,
         string payee,
         YnabCategory? category = null,
-        string? transferAccountId = null
+        string? transferAccountId = null,
+        string? memo = null,
+        bool approved = true,
+        bool cleared = true
     ) =>
         new(
             Id: id,
@@ -62,9 +65,9 @@ internal static class Sample
             PayeeName: payee,
             CategoryId: category?.Id,
             CategoryName: category?.Name,
-            Memo: null,
-            Cleared: true,
-            Approved: true,
+            Memo: memo,
+            Cleared: cleared,
+            Approved: approved,
             TransferAccountId: transferAccountId,
             ImportId: null
         );

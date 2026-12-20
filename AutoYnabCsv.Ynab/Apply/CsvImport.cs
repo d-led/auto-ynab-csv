@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using AutoYnabCsv.Ynab.Contracts;
+using CsvHelper;
 
 namespace AutoYnabCsv.Ynab.Apply;
 
@@ -117,33 +118,54 @@ public static class CsvImport
 
     private static ImportFile ReadOne(string path)
     {
-        var lines = File.ReadAllLines(path, Encoding.UTF8);
-        var rows = new List<ImportRow>();
+        var options = CsvReaderOptions.Default with
+        {
+            Separator = ',',
+            FormatProvider = CultureInfo.InvariantCulture,
+            HasHeader = true,
+            SkipEmptyLines = true,
+            AllowLineBreaksInQuotes = true,
+        };
+        using var csv = CsvReader.FromText(File.ReadAllText(path, Encoding.UTF8), options);
+        csv.ReadHeader();
+
+        var headers = csv.Headers;
+        if (headers is null || headers.Count == 0)
+        {
+            return new ImportFile(path, AccountOf(path), []);
+        }
 
         // The header is the exporter's own; being tolerant about its case costs nothing and saves a
         // failure when the file was touched by a spreadsheet.
-        var columns = Header(lines.FirstOrDefault());
-        foreach (var line in lines.Skip(1).Where(line => line.Trim().Length > 0))
+        var columns = Columns(headers);
+        var rows = new List<ImportRow>();
+
+        while (csv.Read())
         {
-            var cells = line.Split(',');
-            if (cells.Length < columns.Count)
+            if (columns.Values.Any(index => index >= csv.FieldCount))
             {
                 continue;
             }
 
-            var inflow = Amount(cells[columns["inflow"]]);
-            var outflow = Amount(cells[columns["outflow"]]);
+            var date = Cell(csv, columns, "date");
+            if (date.Length == 0)
+            {
+                continue;
+            }
+
+            var inflow = Amount(Cell(csv, columns, "inflow"));
+            var outflow = Amount(Cell(csv, columns, "outflow"));
             var amount = inflow != 0m ? inflow : -outflow;
 
             rows.Add(
                 new ImportRow(
                     DateOnly.ParseExact(
-                        cells[columns["date"]].Trim(),
+                        date,
                         ["yyyy-MM-dd", "dd.MM.yyyy"],
                         CultureInfo.InvariantCulture
                     ),
-                    cells[columns["payee"]].Trim(),
-                    cells[columns["memo"]].Trim(),
+                    Cell(csv, columns, "payee"),
+                    Cell(csv, columns, "memo"),
                     amount
                 )
             );
@@ -156,11 +178,19 @@ public static class CsvImport
     private static string AccountOf(string path) =>
         Path.GetFileNameWithoutExtension(path).Replace('-', ' ');
 
-    private static IReadOnlyDictionary<string, int> Header(string? line)
+    private static string Cell(
+        CsvReader csv,
+        IReadOnlyDictionary<string, int> columns,
+        string name
+    ) =>
+        columns.TryGetValue(name, out var index) && index < csv.FieldCount
+            ? (csv.GetString(index) ?? string.Empty).Trim()
+            : string.Empty;
+
+    private static IReadOnlyDictionary<string, int> Columns(IReadOnlyList<string> headers)
     {
-        var names = (line ?? "Date,Payee,Memo,Inflow,Outflow")
-            .Split(',')
-            .Select((name, index) => (Name: name.Trim().ToLowerInvariant(), Index: index))
+        var names = headers
+            .Select((name, index) => (Name: name.Trim().Trim('"').ToLowerInvariant(), Index: index))
             .GroupBy(cell => cell.Name)
             .ToDictionary(group => group.Key, group => group.First().Index);
 

@@ -101,7 +101,8 @@ internal static class Program
         string input,
         bool search = false,
         bool noRebuild = false,
-        bool fullReindex = false
+        bool fullReindex = false,
+        bool noIndex = false
     )
     {
         var inputs = Directory.Exists(input)
@@ -115,7 +116,13 @@ internal static class Program
             return;
         }
 
-        WriteReportFor(inputs, search, allowRebuild: !noRebuild, fullReindex: fullReindex);
+        WriteReportFor(
+            inputs,
+            search,
+            allowRebuild: !noRebuild,
+            fullReindex: fullReindex,
+            noIndex: noIndex
+        );
     }
 
     /// <summary>
@@ -126,7 +133,8 @@ internal static class Program
         IReadOnlyList<string> inputs,
         bool search,
         bool allowRebuild = true,
-        bool fullReindex = false
+        bool fullReindex = false,
+        bool noIndex = false
     )
     {
         var outputDirectory = ReportLocation.For(inputs);
@@ -147,8 +155,16 @@ internal static class Program
             searchMail: search,
             progress: ConsoleReportProgress.Hooks,
             allowRebuild: allowRebuild,
-            fullReindex: fullReindex
+            fullReindex: fullReindex,
+            indexMail: !noIndex
         );
+
+        if (!noIndex && context.Mailbox is null)
+        {
+            Console.Error.WriteLine(MailAccessHint.Unreadable);
+            SetExitCode(2);
+            return;
+        }
 
         Echo(inputs, outputDirectory, search);
         EchoRules(rules);
@@ -158,15 +174,19 @@ internal static class Program
         Console.WriteLine();
         Console.WriteLine(
             search
-                ? "Converting, indexing mail, and searching the mailbox for what it cannot explain…"
-                : "Converting and indexing mail…"
+                ? noIndex
+                    ? "Converting and searching the mailbox without indexing it (--no-index)…"
+                    : "Converting, indexing mail, and searching the mailbox for what it cannot explain…"
+                : noIndex
+                    ? "Converting without indexing mail (--no-index)…"
+                    : "Converting and indexing mail…"
         );
 
         var run = ReportService.Write(context, inputs, outputDirectory);
 
         ConsoleReportProgress.Flush();
         Console.WriteLine();
-        Console.WriteLine($"Mail:    {MailStatus(run.Sync)}");
+        Console.WriteLine($"Mail:    {MailStatus(context, run.Sync)}");
         ConsoleReportProgress.Unreadable(run.Sync);
 
         if (search)
@@ -232,18 +252,22 @@ internal static class Program
     /// <summary>The mailbox that will be read, or why there is none.</summary>
     private static void EchoMailbox(ReportContext context) =>
         Console.WriteLine(
-            context.Mailbox is null
-                ? "Mailbox: not readable"
-                : $"Mailbox: {context.MailboxRoot} (version {context.MailboxVersion})"
+            !context.IndexMail
+                ? "Mailbox: not read (--no-index)"
+                : context.Mailbox is null
+                    ? "Mailbox: not readable"
+                    : $"Mailbox: {context.MailboxRoot} (version {context.MailboxVersion})"
         );
 
     /// <summary>Why there is no mail, in terms of the operating system that failed.</summary>
-    private static string MailStatus(MailSyncReport? sync) =>
+    private static string MailStatus(ReportContext context, MailSyncReport? sync) =>
         sync is not null
             ? sync.Coverage
-            : OperatingSystem.IsMacOS()
-                ? "not indexed (grant Full Disk Access, then run again)."
-                : "not read — reading mail is macOS (Apple Mail) only for now.";
+            : !context.IndexMail
+                ? "not synced (--no-index); using the existing index only."
+                : OperatingSystem.IsMacOS()
+                    ? "not indexed (grant Full Disk Access, then run again)."
+                    : "not read — reading mail is macOS (Apple Mail) only for now.";
 
     private static string SearchStatus(ReportContext context, ReportRun run)
     {

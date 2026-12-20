@@ -96,6 +96,38 @@ public class YnabApiWriteTest
     }
 
     [TestMethod]
+    public async Task ReadingATransactionAsksForJustThatOne()
+    {
+        var handler = new StubHandler();
+        var api = new YnabApi(new HttpClient(handler), "token");
+
+        var transaction = await api.TransactionAsync("plan-1", "t-1");
+
+        Assert.AreEqual("GET", handler.Requests.Single().Method);
+        Assert.AreEqual("/v1/plans/plan-1/transactions/t-1", handler.Requests.Single().Path);
+        Assert.AreEqual(StubHandler.NewId, transaction.Id);
+    }
+
+    [TestMethod]
+    public async Task OverwritingAMemoSendsTheMemoAndNothingElse()
+    {
+        var handler = new StubHandler();
+        var api = new YnabApi(new HttpClient(handler), "token");
+
+        await api.UpdateMemoAsync("plan-1", "t-1", "Kaufland: Milch, Brot");
+
+        Assert.AreEqual("PATCH", handler.Requests.Single().Method);
+        Assert.AreEqual(
+            "/v1/plans/plan-1/transactions/t-1",
+            handler.Requests.Single().Path
+        );
+
+        var sent = TransactionOf(handler);
+        Assert.AreEqual("Kaufland: Milch, Brot", sent.GetProperty("memo").GetString());
+        Assert.AreEqual(1, sent.EnumerateObject().Count(), "a memo update rewrites nothing else on the row");
+    }
+
+    [TestMethod]
     public async Task MovingARowSendsTheNewAccountAndNothingElse()
     {
         var handler = new StubHandler();

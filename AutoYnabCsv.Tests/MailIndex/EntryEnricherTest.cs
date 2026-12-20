@@ -307,7 +307,7 @@ public class EntryEnricherTest
             fields: new Dictionary<string, string>
             {
                 ["items"] =
-                    "Beispiel Magnetic Child...\nBeispiel Magnetische Kindersicherung 20 Schlösser",
+                    "Beispiel Magnetische Kindersicherung...\nBeispiel Magnetische Kindersicherung 20 Schlösser",
             }
         );
 
@@ -317,7 +317,54 @@ public class EntryEnricherTest
             enriched.Memo,
             "Order 000-0000000-0000001 · Beispiel Magnetische Kindersicherung 20 Schlösser"
         );
-        Assert.IsFalse(enriched.Memo.Contains("Child...", StringComparison.Ordinal));
+        Assert.IsFalse(
+            enriched.Memo.Contains("more", StringComparison.OrdinalIgnoreCase),
+            "the stub is the same product, not another item"
+        );
+    }
+
+    [TestMethod]
+    public void AShoppingBasketShowsSeveralProductsInsteadOfOnlyOne()
+    {
+        var products = new[]
+        {
+            "Beispiel Messingdrahtbürste 12 Stück, Mini-Drahtbürsten-Set für Reinigung",
+            "Beispiel Reislöffel 19,5 cm, rutschfest, 2 Stück",
+            "Beispiel Drahtbürsten-Set 12 Stück, Edelstahl, kleine Bürsten",
+            "Beispiel Antirutschmatte 40 x 60 cm, vielseitig einsetzbar",
+            "Beispiel Servierlöffel 19,5 cm, rutschfest mit Standfuß",
+        };
+        var mail = Mail(
+            vendor: "Amazon",
+            orderNumbers: ["000-0000000-0000001"],
+            fields: new Dictionary<string, string> { ["items"] = string.Join('\n', products) }
+        );
+
+        var enriched = EntryEnricher.Of(Entry("Amazon", 45.00m), mail);
+
+        Assert.IsFalse(enriched.Memo.Contains("more", StringComparison.OrdinalIgnoreCase));
+        StringAssert.Contains(enriched.Memo, "Messingdrahtbürste");
+        StringAssert.Contains(enriched.Memo, "Reislöffel");
+        StringAssert.Contains(enriched.Memo, "Drahtbürsten");
+        StringAssert.Contains(enriched.Memo, "Antirutschmatte");
+        StringAssert.Contains(enriched.Memo, "Servierlöffel");
+    }
+
+    [TestMethod]
+    public void ARedundantAbbreviatedTitleIsNotCountedAsAnotherProduct()
+    {
+        var mail = Mail(
+            vendor: "Amazon",
+            fields: new Dictionary<string, string>
+            {
+                ["items"] = "Beispiel Kabelbinder 60 Stück\nBeispiel Kabelbinder...",
+            }
+        );
+
+        var enriched = EntryEnricher.Of(Entry("Amazon", 12.00m), mail);
+
+        Assert.AreEqual("Beispiel Kabelbinder 60 Stück", First(enriched));
+        Assert.IsFalse(enriched.Memo.Contains("more", StringComparison.OrdinalIgnoreCase));
     }
 
     [TestMethod]
