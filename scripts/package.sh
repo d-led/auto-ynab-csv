@@ -75,7 +75,7 @@ for rid in "${rids[@]}"; do
       -property:SelfContained=true \
       -property:UseAppHost=true
 
-    bundle="AutoYnabCsv.DesktopApp/bin/Release/net10.0/$rid/publish/AutoYnabCsv.DesktopApp.app"
+    bundle="AutoYnabCsv.DesktopApp/bin/Release/net11.0/$rid/publish/AutoYnabCsv.DesktopApp.app"
     if [ -d "$bundle" ]; then
       cp -R "$bundle" "$desktop/"
       # The bundle is how the window is launched; the loose binary beside it is a second, confusing way.

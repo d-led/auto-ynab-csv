@@ -9,8 +9,15 @@ public static class YnabCsvExporter
     public static string Export(IEnumerable<YnabImportEntry> entries)
     {
         using var writer = new StringWriter();
-        using var csv = new CsvWriter(writer, CultureInfo.InvariantCulture);
-        csv.WriteRecords(entries);
+        var options = CsvWriterOptions.For<YnabImportEntry>() with
+        {
+            FormatProvider = CultureInfo.InvariantCulture
+        };
+        using (var csv = CsvWriter.Create(writer, options, leaveOpen: true))
+        {
+            csv.WriteRecords(entries);
+        }
+
         return writer.ToString();
     }
 }

@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using ReactiveUI;
+using ReactiveUI.Binding;
 
 namespace AutoYnabCsv.DesktopApp;
 

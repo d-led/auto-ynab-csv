@@ -11,4 +11,4 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 project="$repo/AutoYnabCsv.Mcp/AutoYnabCsv.Mcp.csproj"
 
 dotnet build "$project" --nologo -v q 1>&2
-exec dotnet "$repo/AutoYnabCsv.Mcp/bin/Debug/net10.0/auto-ynab-csv-mcp.dll" "$@"
+exec dotnet "$repo/AutoYnabCsv.Mcp/bin/Debug/net11.0/auto-ynab-csv-mcp.dll" "$@"

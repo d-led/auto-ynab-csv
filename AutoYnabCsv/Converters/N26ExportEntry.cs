@@ -1,44 +1,45 @@
-using CsvHelper.Configuration.Attributes;
+using CsvHelper;
 
 namespace AutoYnabCsv.Converters;
 
-public record N26ExportEntry
+[CsvRecord]
+public partial record N26ExportEntry
 {
-    [Name("Booking Date")]
-    [Format("yyyy-MM-dd")]
+    [CsvColumn("Booking Date")]
+    [CsvFormat("yyyy-MM-dd")]
     public DateOnly BookingDate { get; set; }
 
-    [Name("Value Date")]
-    [Format("yyyy-MM-dd")]
+    [CsvColumn("Value Date")]
+    [CsvFormat("yyyy-MM-dd")]
     public DateOnly ValueDate { get; set; }
 
-    [Name("Partner Name")]
+    [CsvColumn("Partner Name")]
     public string PartnerName { get; set; } = string.Empty;
 
-    [Name("Partner Iban")]
+    [CsvColumn("Partner Iban")]
     public string PartnerIban { get; set; } = string.Empty;
 
-    [Name("Type")]
+    [CsvColumn("Type")]
     public string Type { get; set; } = string.Empty;
 
-    [Name("Payment Reference")]
+    [CsvColumn("Payment Reference")]
     public string PaymentReference { get; set; } = string.Empty;
 
-    [Name("Account Name")]
+    [CsvColumn("Account Name")]
     public string AccountName { get; set; } = string.Empty;
 
-    [Index(7)]
-    [Default("0")]
+    [CsvColumn(Index = 7)]
+    [CsvDefault(0)]
     public decimal Amount { get; set; }
 
-    [Name("Original Amount")]
-    [Default("0")]
+    [CsvColumn("Original Amount")]
+    [CsvDefault(0)]
     public decimal OriginalAmount { get; set; }
 
-    [Name("Original Currency")]
+    [CsvColumn("Original Currency")]
     public string OriginalCurrency { get; set; } = string.Empty;
 
-    [Name("Exchange Rate")]
-    [Default("0")]
+    [CsvColumn("Exchange Rate")]
+    [CsvDefault(0)]
     public decimal ExchangeRate { get; set; }
 }

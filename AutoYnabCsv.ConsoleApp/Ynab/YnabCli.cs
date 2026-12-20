@@ -473,7 +473,7 @@ public static class YnabCli
 
     private static string MoneyText(Money? money) => money is { } value ? Amount(value) : "—";
 
-    private static string? Token() => Environment.GetEnvironmentVariable(TokenVariable);    private static IYnabGateway Gateway(HttpClient http, Action<string>? say = null, TimeSpan? waitWorthTaking = null) =>
+    private static string? Token() => Environment.GetEnvironmentVariable(TokenVariable); private static IYnabGateway Gateway(HttpClient http, Action<string>? say = null, TimeSpan? waitWorthTaking = null) =>
         string.IsNullOrWhiteSpace(Token())
             ? throw new MissingTokenException(TokenVariable)
             : new YnabApi(http, Token()!, Requests(), say: say, waitWorthTaking: waitWorthTaking);

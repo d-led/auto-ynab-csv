@@ -1,41 +1,28 @@
-using CsvHelper.Configuration.Attributes;
+using CsvHelper;
 
 namespace AutoYnabCsv.Contracts;
 
-[Delimiter(",")]
-public record YnabImportEntry(
+[CsvRecord]
+[CsvOptions(Separator = ',')]
+public partial record YnabImportEntry(
+    [property: CsvColumn("Date")]
+    [property: CsvFormat("yyyy-MM-dd")]
     DateOnly Date,
-    string Payee,
-    string Memo,
-    decimal Inflow,
-    decimal Outflow,
-    string CounterpartyIban = ""
+    [property: CsvColumn("Payee")] string Payee,
+    [property: CsvColumn("Memo")] string Memo,
+    [property: CsvColumn("Inflow")] decimal Inflow,
+    [property: CsvColumn("Outflow")] decimal Outflow
     )
 {
     /*
      * "Date","Payee","Memo","Outflow","Inflow"
      */
-    [Name("Date")]
-    [Format("yyyy-MM-dd")]
-    public DateOnly Date { get; set; } = Date;
-
-    [Name("Payee")]
-    public string Payee { get; set; } = Payee;
-
-    [Name("Memo")]
-    public string Memo { get; set; } = Memo;
-
-    [Name("Inflow")]
-    public decimal Inflow { get; set; } = Inflow;
-
-    [Name("Outflow")]
-    public decimal Outflow { get; set; } = Outflow;
 
     /// <summary>
     /// The other side's account number where the export prints one. It is what makes a movement
     /// between two of your own accounts a transfer rather than a payment to a person. It is not part
     /// of a YNAB row, so it is never written to the CSV.
     /// </summary>
-    [Ignore]
-    public string CounterpartyIban { get; set; } = CounterpartyIban;
+    [CsvIgnore]
+    public string CounterpartyIban { get; set; } = string.Empty;
 }

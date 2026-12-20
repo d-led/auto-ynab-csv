@@ -81,7 +81,8 @@ public static class ReconcileReport
                 $"- {byHand.Count} balance(s) were told by hand, not read from the export: "
                     + string.Join(", ", byHand.Select(account => account.Label))
             );
-        }        text.AppendLine($"- Repairing every missing and extra row would move the plan by {Amount(reconciliation.TotalRepairDelta)}.");
+        }
+        text.AppendLine($"- Repairing every missing and extra row would move the plan by {Amount(reconciliation.TotalRepairDelta)}.");
 
         if (reconciliation.Unresolved.Count > 0)
         {

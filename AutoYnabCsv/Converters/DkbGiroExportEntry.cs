@@ -1,48 +1,47 @@
 using System.Globalization;
 using CsvHelper;
-using CsvHelper.Configuration;
-using CsvHelper.Configuration.Attributes;
-using CsvHelper.TypeConversion;
 
 namespace AutoYnabCsv.Converters;
 
-public record DkbGiroExportEntry
+[CsvRecord]
+public partial record DkbGiroExportEntry
 {
-    [Name("Buchungsdatum")]
-    [Format("dd.MM.yy")]
+    [CsvColumn("Buchungsdatum")]
+    [CsvFormat("dd.MM.yy")]
     public DateOnly BookingDate { get; set; }
 
-    [Name("Wertstellung")]
-    [Format("dd.MM.yy")]
+    [CsvColumn("Wertstellung")]
+    [CsvFormat("dd.MM.yy")]
     public DateOnly ValueDate { get; set; }
 
-    [Name("Status")] public string Status { get; set; } = string.Empty;
+    [CsvColumn("Status")] public string Status { get; set; } = string.Empty;
 
-    [Name("Zahlungspflichtige*r")] public string Payer { get; set; } = string.Empty;
+    [CsvColumn("Zahlungspflichtige*r")] public string Payer { get; set; } = string.Empty;
 
-    [Name("Zahlungsempfänger*in")] public string Payee { get; set; } = string.Empty;
+    [CsvColumn("Zahlungsempfänger*in")] public string Payee { get; set; } = string.Empty;
 
-    [Name("Verwendungszweck")] public string Purpose { get; set; } = string.Empty;
+    [CsvColumn("Verwendungszweck")] public string Purpose { get; set; } = string.Empty;
 
-    [Name("Umsatztyp")] public string TransactionType { get; set; } = string.Empty;
+    [CsvColumn("Umsatztyp")] public string TransactionType { get; set; } = string.Empty;
 
-    [Name("IBAN")] public string Iban { get; set; } = string.Empty;
+    [CsvColumn("IBAN")] public string Iban { get; set; } = string.Empty;
 
-    [Name("Betrag (€)")]
-    [TypeConverter(typeof(EuropeanDecimalConverter))]
+    [CsvColumn("Betrag (€)")]
+    [CsvConverter(typeof(EuropeanDecimalConverter))]
     public decimal Amount { get; set; }
 
-    [Name("Gläubiger-ID")] public string CreditorId { get; set; } = string.Empty;
+    [CsvColumn("Gläubiger-ID")] public string CreditorId { get; set; } = string.Empty;
 
-    [Name("Mandatsreferenz")] public string MandateReference { get; set; } = string.Empty;
+    [CsvColumn("Mandatsreferenz")] public string MandateReference { get; set; } = string.Empty;
 
-    [Name("Kundenreferenz")] public string CustomerReference { get; set; } = string.Empty;
+    [CsvColumn("Kundenreferenz")] public string CustomerReference { get; set; } = string.Empty;
 }
 
-public class EuropeanDecimalConverter : DefaultTypeConverter
+public class EuropeanDecimalConverter : ICsvConverter<decimal>
 {
-    public override object ConvertFromString(string? text, IReaderRow row, MemberMapData memberMapData)
+    public decimal Read(CsvReader reader, int index)
     {
+        var text = reader[index].ToString();
         if (string.IsNullOrWhiteSpace(text))
         {
             return 0m;
@@ -60,4 +59,7 @@ public class EuropeanDecimalConverter : DefaultTypeConverter
             :
             0m;
     }
+
+    public void Write(CsvWriter writer, decimal value) =>
+        writer.WriteField(value.ToString(CultureInfo.InvariantCulture));
 }

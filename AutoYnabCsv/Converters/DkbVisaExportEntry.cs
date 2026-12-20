@@ -1,31 +1,32 @@
-using CsvHelper.Configuration.Attributes;
+using CsvHelper;
 
 namespace AutoYnabCsv.Converters;
 
-public class DkbVisaExportEntry
+[CsvRecord]
+public partial class DkbVisaExportEntry
 {
-    [Name("Belegdatum")]
-    [Format("dd.MM.yy")]
+    [CsvColumn("Belegdatum")]
+    [CsvFormat("dd.MM.yy")]
     public DateOnly BookingDate { get; set; }
 
-    [Name("Wertstellung")]
-    [Format("dd.MM.yy")]
+    [CsvColumn("Wertstellung")]
+    [CsvFormat("dd.MM.yy")]
     public DateOnly ValueDate { get; set; }
 
-    [Name("Status")]
+    [CsvColumn("Status")]
     public string Status { get; set; } = string.Empty;
 
-    [Name("Beschreibung")]
+    [CsvColumn("Beschreibung")]
     public string Description { get; set; } = string.Empty;
 
-    [Name("Umsatztyp")]
+    [CsvColumn("Umsatztyp")]
     public string TransactionType { get; set; } = string.Empty;
 
-    [Name("Betrag (€)")]
-    [TypeConverter(typeof(EuropeanDecimalConverter))]
+    [CsvColumn("Betrag (€)")]
+    [CsvConverter(typeof(EuropeanDecimalConverter))]
     public decimal Amount { get; set; }
 
-    [Name("Fremdwährungsbetrag")]
-    [TypeConverter(typeof(EuropeanDecimalConverter))]
+    [CsvColumn("Fremdwährungsbetrag")]
+    [CsvConverter(typeof(EuropeanDecimalConverter))]
     public decimal ForeignCurrencyAmount { get; set; }
 }

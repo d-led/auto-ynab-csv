@@ -10,8 +10,12 @@ public class N26Converter(OwnAccountBook? own = null) : IConvertInput
 
     public IEnumerable<YnabImportEntry> Convert(string input)
     {
-        using var reader = new StringReader(input);
-        using var csv = new CsvReader(reader, CultureInfo.InvariantCulture);
+        var options = CsvReaderOptions.Default with
+        {
+            Separator = ',',
+            FormatProvider = CultureInfo.InvariantCulture
+        };
+        using var csv = CsvReader.FromText(input, options);
         return
             csv.GetRecords<N26ExportEntry>()
                 .ToList()
@@ -20,8 +24,10 @@ public class N26Converter(OwnAccountBook? own = null) : IConvertInput
                     Payee: TransferNaming.Payee(entry.PartnerName, entry.PartnerIban, _own),
                     Memo: TransferNaming.Memo(entry.PaymentReference, entry.PartnerIban, _own),
                     Inflow: entry.Amount > 0 ? Math.Abs(entry.Amount) : 0,
-                    Outflow: entry.Amount < 0 ? Math.Abs(entry.Amount) : 0,
-                    CounterpartyIban: entry.PartnerIban))
+                    Outflow: entry.Amount < 0 ? Math.Abs(entry.Amount) : 0)
+                {
+                    CounterpartyIban = entry.PartnerIban
+                })
             ;
     }
 }

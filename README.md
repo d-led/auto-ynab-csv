@@ -515,15 +515,15 @@ over MCP rather than as more commands.
 1. **Nothing, if you took a release.** `auto-ynab-csv-mcp` from the archive is a self-contained
    binary; the editor starts it directly. Skip to *Registering it*.
 
-   **Or the .NET 10 SDK, if you work from source.** Same as the rest of this project:
-   `dotnet --version` should print 10 or later — and the server has to be built, because the editor
+   **Or the .NET 11 SDK, if you work from source.** Same as the rest of this project:
+   `dotnet --version` should print 11 or later — and the server has to be built, because the editor
    starts a *built* assembly:
 
    ```shell
    dotnet build AutoYnabCsv.Mcp
    ```
 
-   It lands in `AutoYnabCsv.Mcp/bin/Debug/net10.0/auto-ynab-csv-mcp.dll`. If that file is missing the
+   It lands in `AutoYnabCsv.Mcp/bin/Debug/net11.0/auto-ynab-csv-mcp.dll`. If that file is missing the
    server shows as failed in the editor with "no such file" — build it.
 2. **Something to read.** Every tool reports on files the console app produced earlier, so run
    `ynab snapshot` (and `ynab reconcile`, `ynab plan`, `ynab apply`) at least once. The default
@@ -596,7 +596,7 @@ script, build first and point the registration at the assembly:
     "auto-ynab-csv": {
       "type": "stdio",
       "command": "dotnet",
-      "args": ["${workspaceFolder}/AutoYnabCsv.Mcp/bin/Debug/net10.0/auto-ynab-csv-mcp.dll"]
+      "args": ["${workspaceFolder}/AutoYnabCsv.Mcp/bin/Debug/net11.0/auto-ynab-csv-mcp.dll"]
     }
   }
 }
@@ -609,6 +609,7 @@ server reports, says how old it is.
 
 | tool | arguments | answers |
 | --- | --- | --- |
+| `ynab_check` | optional `snapshotFolder`, `settingsFile` | first call: is the server alive, which build answers, whether a token is set (never its value), the settings, and whether a snapshot is there |
 | `ynab_accounts` | `snapshotFolder` | the accounts of a snapshot and the balance each holds |
 | `ynab_exports` | `exportsFolder` | what a folder of exports contains: account, period, declared balance, rows |
 | `ynab_reconcile` | `snapshotFolder`, `exportsFolder`, optional `accounts` / `ownIbans` / `expectedBalances` | the full report: balances, missing and extra rows, where the ledgers diverge |

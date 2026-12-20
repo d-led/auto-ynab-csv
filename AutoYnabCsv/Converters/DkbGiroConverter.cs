@@ -1,7 +1,6 @@
 using System.Globalization;
 using AutoYnabCsv.Contracts;
 using CsvHelper;
-using CsvHelper.Configuration;
 
 namespace AutoYnabCsv.Converters;
 
@@ -15,17 +14,16 @@ public class DkbGiroConverter(OwnAccountBook? own = null) : IConvertInput
             .Split(['\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Skip(4)
         );
-        using var reader = new StringReader(filteredText);
-        var config = new CsvConfiguration(CultureInfo.InvariantCulture)
+        var options = CsvReaderOptions.For<DkbGiroExportEntry>() with
         {
-            Delimiter = ";",
-            BadDataFound = args =>
+            Separator = ';',
+            FormatProvider = CultureInfo.InvariantCulture,
+            OnMalformedRecord = record =>
             {
-                Console.WriteLine($"Bad data found on row {args.Context.Parser?.Count}: {args.RawRecord}");
-            },
-            MissingFieldFound = null
+                Console.WriteLine($"Bad data found on row {record.RecordNumber}: {record.RawRecord}");
+            }
         };
-        using var csv = new CsvReader(reader, config);
+        using var csv = CsvReader.FromText(filteredText, options);
         return
             csv.GetRecords<DkbGiroExportEntry>()
                 .ToList()
@@ -34,8 +32,10 @@ public class DkbGiroConverter(OwnAccountBook? own = null) : IConvertInput
                     Payee: TransferNaming.Payee(entry.Amount > 0 ? entry.Payer : entry.Payee, entry.Iban, _own),
                     Memo: TransferNaming.Memo(entry.Purpose, entry.Iban, _own),
                     Inflow: entry.Amount > 0 ? Math.Abs(entry.Amount) : 0,
-                    Outflow: entry.Amount < 0 ? Math.Abs(entry.Amount) : 0,
-                    CounterpartyIban: entry.Iban))
+                    Outflow: entry.Amount < 0 ? Math.Abs(entry.Amount) : 0)
+                {
+                    CounterpartyIban = entry.Iban
+                })
             ;
     }
 }
