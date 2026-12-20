@@ -22,6 +22,21 @@ version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' AutoYnabCsv.ConsoleApp/
 version="${version:-0.0.0}"
 out="publish/$version"
 
+# Packing a runtime makes NuGet write that runtime into the packages.lock.json files it touched;
+# those files describe the checkout, so keep them as they were when packing ends.
+saved_locks="$(mktemp -d)"
+while IFS= read -r lock; do
+  mkdir -p "$saved_locks/$(dirname "$lock")"
+  cp -p "$lock" "$saved_locks/$lock"
+done < <(find . -maxdepth 2 -name packages.lock.json -not -path './.git/*')
+restore_locks() {
+  while IFS= read -r lock; do
+    [ -f "$saved_locks/$lock" ] && cp -p "$saved_locks/$lock" "$lock"
+  done < <(cd "$saved_locks" && find . -name packages.lock.json | sed 's|^\./||')
+  rm -rf "$saved_locks"
+}
+trap restore_locks EXIT
+
 rids=("$@")
 if [ ${#rids[@]} -eq 0 ]; then
   case "$(uname -s)" in
@@ -88,6 +103,3 @@ for rid in "${rids[@]}"; do
 done
 
 echo "Artifacts in $out"
-echo
-echo "Note: packing a runtime writes that runtime into each packages.lock.json it touched."
-echo "Put them back before committing: git checkout -- '*/packages.lock.json'"

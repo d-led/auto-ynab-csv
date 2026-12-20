@@ -479,6 +479,15 @@ binary, because the window needs one for its identity and its privacy grants.
 
 See the output for the binary location.
 
+To put the programs on your PATH (in `~/.local/bin`), built from this checkout:
+
+```shell
+./scripts/install.sh                  # auto-ynab-csv and auto-ynab-csv-mcp
+./scripts/install.sh --only mcp       # just the MCP server
+```
+
+Use `--prefix DIR` for another directory, or `--from ARCHIVE` to install a release archive instead.
+
 To build a Mac App bundle:
 
 ```shell
