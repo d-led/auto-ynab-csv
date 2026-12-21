@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Text;
 using AutoYnabCsv.Common;
 using AutoYnabCsv.Statements;
@@ -18,13 +19,14 @@ namespace AutoYnabCsv.Mcp;
 /// <summary>
 /// The plan and the bank exports as answers rather than as commands. Read-only tools read files that
 /// are already on disk: asking what a balance is costs no request, so the hourly allowance can never
-/// be the reason a question about money goes unanswered. <c>ynab_update_memo</c> is the deliberate
-/// exception: a write, guarded by a preview and a journal, and the only tool that needs a token.
+/// be the reason a question about money goes unanswered. <c>ynab_update_memo</c> and
+/// <c>ynab_create_adjustment</c> are the deliberate writes: each is guarded by a preview and a
+/// journal, and those are the tools that need a token.
 /// </summary>
 [McpServerToolType]
 public static class YnabTools
 {
-    /// <summary>The variable the commands and the memo patch read; read-only tools never do.</summary>
+    /// <summary>The variable the commands and the write tools read; read-only tools never do.</summary>
     private const string TokenVariable = "YNAB_TOKEN";
 
     [McpServerTool(Name = "ynab_check")]
@@ -179,7 +181,8 @@ public static class YnabTools
             + "hold the balance each export declares, which rows are missing, which are extra, and when the "
             + "two ledgers stopped agreeing. The account mapping, own account numbers and any balance the "
             + "export does not print are read from ~/.config/auto-ynab-csv/accounts.txt unless given here. "
-            + "Offline; nothing is changed and no request is made."
+            + "Offline; nothing is changed and no request is made. For next steps per account and last "
+            + "transaction dates, use ynab_catchup."
     )]
     public static string Reconcile(
         string snapshotFolder,
@@ -216,10 +219,11 @@ public static class YnabTools
 
     [McpServerTool(Name = "ynab_catchup")]
     [Description(
-        "How good the catch-up and reconciliation are: a one-screen verdict on balances, matched "
-            + "bank rows, missing and extra rows, duplicates, the dates where the ledgers diverge, "
-            + "unapproved/uncleared counts, and the historical adjustment balances to consolidate "
-            + "later. Offline; nothing is changed and no request is made."
+        "What to do, and on which accounts: a one-screen catch-up and reconciliation verdict using "
+            + "each export's closing total and its date, the last bank and plan transaction dates, "
+            + "matched, missing and extra rows, duplicates, divergence dates, unapproved/uncleared "
+            + "counts, and the historical adjustment balances to consolidate later. Offline; nothing "
+            + "is changed and no request is made."
     )]
     public static string CatchUp(
         string snapshotFolder,
@@ -232,6 +236,25 @@ public static class YnabTools
         CatchUpSummary.Markdown(
             ReconciliationOf(snapshotFolder, exportsFolder, accounts, ownIbans, expectedBalances),
             largest
+        );
+
+    [McpServerTool(Name = "ynab_gaps")]
+    [Description(
+        "Find stretches of days with no transactions in an account, default 5 days, including the "
+            + "run from the last transaction to the snapshot day. Helps spot where sync stopped or "
+            + "history is missing. Reads the snapshot folder only — no request is made."
+    )]
+    public static string Gaps(
+        string snapshotFolder,
+        int thresholdDays = TransactionGaps.DefaultThresholdDays,
+        int largest = TransactionGaps.LargestShown,
+        string? account = null
+    ) =>
+        TransactionGaps.Markdown(
+            SnapshotStore.Load(snapshotFolder),
+            thresholdDays,
+            largest,
+            account
         );
 
     private static Reconciliation ReconciliationOf(
@@ -266,9 +289,8 @@ public static class YnabTools
     [McpServerTool(Name = "ynab_update_memo")]
     [Description(
         "Overwrite one transaction's memo in YNAB. Reads the transaction first, so the answer shows "
-            + "the old memo and the undo journal can restore it. Dry run unless apply=true; the only "
-            + "tool here that makes a request and needs YNAB_TOKEN. For many rows use the "
-            + "`auto-ynab-csv ynab enrich` command."
+            + "the old memo and the undo journal can restore it. Dry run unless apply=true; needs "
+            + "YNAB_TOKEN. For many rows use the `auto-ynab-csv ynab enrich` command."
     )]
     public static async Task<string> UpdateMemo(
         string transactionId,
@@ -283,7 +305,7 @@ public static class YnabTools
             throw new ArgumentException("transactionId is required.");
         }
 
-        var (token, chosenPlan, journal) = MemoRequest(planId, journalPath);
+        var (token, chosenPlan, journal) = WriteRequest("ynab_update_memo", planId, journalPath);
         using var http = new HttpClient();
         var outcome = await MemoEnrichment.UpdateAsync(
             chosenPlan,
@@ -297,7 +319,66 @@ public static class YnabTools
         return MemoAnswer(chosenPlan, journal, memo, outcome, token);
     }
 
-    private static (string Token, string Plan, string Journal) MemoRequest(
+    [McpServerTool(Name = "ynab_create_adjustment")]
+    [Description(
+        "Create one explicit balance-adjustment transaction in an account. The amount is signed in "
+            + "currency units (positive raises the balance); account is an id or exact account name. "
+            + "Dry run unless apply=true; the journal stores the previous state for undo. Needs "
+            + "YNAB_TOKEN. Use it only for an explained residual, after checking ynab_catchup or "
+            + "ynab_reconcile."
+    )]
+    public static async Task<string> CreateAdjustment(
+        string account,
+        decimal amount,
+        string? date = null,
+        string? memo = null,
+        string? planId = null,
+        string? journalPath = null,
+        bool apply = false
+    )
+    {
+        if (string.IsNullOrWhiteSpace(account))
+        {
+            throw new ArgumentException("account is required.");
+        }
+
+        var day = ParseDay(date);
+        var chosenMemo = string.IsNullOrWhiteSpace(memo) ? "manual adjustment" : memo.Trim();
+        var (token, chosenPlan, journal) = WriteRequest(
+            "ynab_create_adjustment",
+            planId,
+            journalPath
+        );
+        using var http = new HttpClient();
+        var outcome = await BalanceAdjustments.CreateAsync(
+            chosenPlan,
+            account,
+            day,
+            new Money(amount),
+            chosenMemo,
+            Gateway(http, token),
+            journal,
+            apply
+        );
+
+        return AdjustmentAnswer(chosenPlan, journal, outcome, token);
+    }
+
+    private static DateOnly ParseDay(string? date) =>
+        string.IsNullOrWhiteSpace(date)
+            ? DateOnly.FromDateTime(DateTime.UtcNow)
+            : DateOnly.TryParseExact(
+                date,
+                "yyyy-MM-dd",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var parsed
+            )
+                ? parsed
+                : throw new ArgumentException($"date must be yyyy-MM-dd, not '{date}'.");
+
+    private static (string Token, string Plan, string Journal) WriteRequest(
+        string tool,
         string? planId,
         string? journalPath
     )
@@ -305,9 +386,7 @@ public static class YnabTools
         var token = Environment.GetEnvironmentVariable(TokenVariable);
         if (string.IsNullOrWhiteSpace(token))
         {
-            throw new InvalidOperationException(
-                $"{TokenVariable} is not set; ynab_update_memo is the one tool that talks to YNAB."
-            );
+            throw new InvalidOperationException($"{TokenVariable} is not set; {tool} talks to YNAB.");
         }
 
         var plan = planId ?? YnabConfig.Load().Plan;
@@ -369,6 +448,50 @@ public static class YnabTools
             ? "Dry run — nothing was changed. Call again with apply=true to write the patch."
         : outcome.Applied ? $"journal:     {journal}"
         : "Not applied.";
+
+    /// <summary>The answer a preview, a created row and an already present row each deserve.</summary>
+    public static string AdjustmentAnswer(
+        string planId,
+        string journal,
+        BalanceAdjustmentOutcome outcome,
+        string token
+    )
+    {
+        var create = outcome.Create;
+        var text = new StringBuilder();
+        text.AppendLine($"# adjustment {AdjustmentState(outcome)}");
+        text.AppendLine();
+        text.AppendLine($"plan:        {planId}");
+        text.AppendLine($"account:     {create.AccountName} ({create.AccountId})");
+        text.AppendLine($"date:        {create.Date:yyyy-MM-dd}");
+        text.AppendLine($"amount:      {Table.Amount(create.Amount.Amount)}");
+        text.AppendLine($"payee:       {create.PayeeName}");
+        text.AppendLine($"memo:        {create.Memo}");
+        text.AppendLine(AdjustmentLine(outcome, journal));
+
+        if (outcome.Result is { } result)
+        {
+            foreach (var problem in result.Problems)
+            {
+                text.AppendLine($"problem:     {Secrets.Redact(problem, token)}");
+            }
+        }
+
+        return text.ToString();
+    }
+
+    private static string AdjustmentState(BalanceAdjustmentOutcome outcome) =>
+        outcome.Applied ? "created"
+        : outcome.AlreadyThere ? "already there"
+        : outcome.Result is { Problems.Count: > 0 } ? "failed"
+        : "preview";
+
+    private static string AdjustmentLine(BalanceAdjustmentOutcome outcome, string journal) =>
+        outcome.Applied ? $"journal:     {journal}"
+        : outcome.AlreadyThere
+            ? "Already there: the plan already holds a row with that account, date and amount; nothing was created."
+        : outcome.Result is { Problems.Count: > 0 } ? "Not applied."
+        : "Dry run — nothing was changed. Call again with apply=true to create it.";
 
     [McpServerTool(Name = "ynab_journal")]
     [Description(

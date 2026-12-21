@@ -33,6 +33,7 @@ public sealed class YnabApi : IYnabGateway
     private readonly RequestBudget _budget;
     private readonly Action<string>? _say;
     private readonly TimeSpan _waitWorthTaking;
+    private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _transferPayees = new(StringComparer.Ordinal);
 
     /// <param name="waitWorthTaking">
     /// How long this run will sit still rather than fail. A command that sends one request can afford
@@ -73,7 +74,8 @@ public sealed class YnabApi : IYnabGateway
                 Closed: account.Closed,
                 Balance: new Milliunits(account.Balance).ToMoney(),
                 Cleared: new Milliunits(account.ClearedBalance).ToMoney(),
-                Uncleared: new Milliunits(account.UnclearedBalance).ToMoney()
+                Uncleared: new Milliunits(account.UnclearedBalance).ToMoney(),
+                TransferPayeeId: account.TransferPayeeId
             ))
         ];
     }
@@ -129,27 +131,86 @@ public sealed class YnabApi : IYnabGateway
 
     public async Task<string> CreateAsync(string planId, PlannedCreate create, CancellationToken cancellationToken = default)
     {
-        var body = new
-        {
-            transaction = new
-            {
-                account_id = create.AccountId,
-                date = create.Date.ToString("yyyy-MM-dd"),
-                amount = create.Amount.ToMilliunits().Value,
-                // A transfer names the far side and lets YNAB write the other leg and its payee;
-                // sending a payee name as well would fight that.
-                payee_name = create.TransferAccountId is null ? create.PayeeName : null,
-                transfer_account_id = create.TransferAccountId,
-                memo = Capped(create.Memo),
-                category_id = create.CategoryId,
-                cleared = "cleared",
-                approved = false,
-                import_id = create.ImportId,
-            },
-        };
+        var transferPayees = await TransferPayeesAsync(planId, create, cancellationToken);
+        var body = new { transaction = FieldsOf(create, transferPayees) };
 
         var data = await SendAsync<TransactionData>($"plans/{planId}/transactions", HttpMethod.Post, body, cancellationToken);
         return data.Transaction.Id;
+    }
+
+    public async Task<IReadOnlyList<SavedTransaction>> CreateManyAsync(
+        string planId,
+        IReadOnlyList<PlannedCreate> creates,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (creates.Count == 0)
+        {
+            return [];
+        }
+
+        var transferPayees = await TransferPayeesAsync(planId, creates, cancellationToken);
+        var body = new { transactions = creates.Select(create => FieldsOf(create, transferPayees)).ToArray() };
+        var data = await SendAsync<SaveTransactionsData>($"plans/{planId}/transactions", HttpMethod.Post, body, cancellationToken);
+
+        return [.. (data.Transactions ?? []).Select(transaction => new SavedTransaction(transaction.Id, transaction.ImportId))];
+    }
+
+    /// <summary>
+    /// One row in the shape the API writes. A transfer carries the transfer payee of the far account;
+    /// YNAB writes the other leg from that, and sending a payee name as well would fight it.
+    /// </summary>
+    private static object FieldsOf(PlannedCreate create, IReadOnlyDictionary<string, string> transferPayees) =>
+        new
+        {
+            account_id = create.AccountId,
+            date = create.Date.ToString("yyyy-MM-dd"),
+            amount = create.Amount.ToMilliunits().Value,
+            payee_id = TransferPayeeOf(create, transferPayees),
+            payee_name = create.TransferAccountId is null ? create.PayeeName : null,
+            memo = Capped(create.Memo),
+            category_id = create.CategoryId,
+            cleared = "cleared",
+            approved = false,
+            import_id = create.ImportId,
+        };
+
+    private static string? TransferPayeeOf(PlannedCreate create, IReadOnlyDictionary<string, string> transferPayees) =>
+        create.TransferAccountId is not { } target
+            ? null
+            : transferPayees.TryGetValue(target, out var payeeId)
+                ? payeeId
+                : throw new YnabApiException(HttpStatusCode.BadRequest, $"No transfer payee for account {target}.");
+
+    private async Task<IReadOnlyDictionary<string, string>> TransferPayeesAsync(
+        string planId,
+        PlannedCreate create,
+        CancellationToken cancellationToken
+    ) => await TransferPayeesAsync(planId, [create], cancellationToken);
+
+    private async Task<IReadOnlyDictionary<string, string>> TransferPayeesAsync(
+        string planId,
+        IReadOnlyList<PlannedCreate> creates,
+        CancellationToken cancellationToken
+    )
+    {
+        if (creates.All(create => create.TransferAccountId is null))
+        {
+            return new Dictionary<string, string>();
+        }
+
+        if (_transferPayees.TryGetValue(planId, out var cached))
+        {
+            return cached;
+        }
+
+        var accounts = await AccountsAsync(planId, cancellationToken);
+        var transferPayees = accounts
+            .Where(account => account.TransferPayeeId is { Length: > 0 })
+            .ToDictionary(account => account.Id, account => account.TransferPayeeId!, StringComparer.Ordinal);
+        _transferPayees[planId] = transferPayees;
+
+        return transferPayees;
     }
 
     public async Task<YnabTransaction> DeleteAsync(
@@ -325,7 +386,8 @@ public sealed class YnabApi : IYnabGateway
         bool Closed,
         long Balance,
         long ClearedBalance,
-        long UnclearedBalance
+        long UnclearedBalance,
+        string? TransferPayeeId
     );
 
     private sealed record CategoriesData(IReadOnlyList<CategoryGroupDto> CategoryGroups);
@@ -341,6 +403,12 @@ public sealed class YnabApi : IYnabGateway
     private sealed record TransactionsData(IReadOnlyList<TransactionDto> Transactions);
 
     private sealed record TransactionData(TransactionDto Transaction);
+
+    private sealed record SaveTransactionsData(
+        IReadOnlyList<TransactionDto>? Transactions,
+        IReadOnlyList<string>? TransactionIds,
+        IReadOnlyList<string>? DuplicateImportIds
+    );
 
     private sealed record MonthCategoryData(CategoryDto Category);
 

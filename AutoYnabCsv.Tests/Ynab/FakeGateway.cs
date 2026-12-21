@@ -10,16 +10,19 @@ namespace Tests.Ynab;
 internal sealed class FakeGateway : IYnabGateway
 {
     private readonly List<YnabTransaction> _transactions = [];
+    private readonly List<YnabAccount> _accounts = [];
     private readonly HashSet<string> _importIds = new(StringComparer.Ordinal);
     private int _next;
 
     public IReadOnlyList<YnabTransaction> Transactions => _transactions;
 
+    public int BatchCalls { get; private set; }
+
     public Task<IReadOnlyList<YnabPlanRef>> PlansAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<YnabPlanRef>>([new YnabPlanRef("plan-1", "Household")]);
 
     public Task<IReadOnlyList<YnabAccount>> AccountsAsync(string planId, CancellationToken cancellationToken = default) =>
-        Task.FromResult<IReadOnlyList<YnabAccount>>([]);
+        Task.FromResult<IReadOnlyList<YnabAccount>>([.. _accounts]);
 
     public Task<IReadOnlyList<YnabCategory>> CategoriesAsync(string planId, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<YnabCategory>>([]);
@@ -72,6 +75,31 @@ internal sealed class FakeGateway : IYnabGateway
         );
 
         return Task.FromResult(id);
+    }
+
+    public async Task<IReadOnlyList<SavedTransaction>> CreateManyAsync(
+        string planId,
+        IReadOnlyList<PlannedCreate> creates,
+        CancellationToken cancellationToken = default
+    )
+    {
+        BatchCalls++;
+        var saved = new List<SavedTransaction>();
+
+        foreach (var create in creates)
+        {
+            try
+            {
+                saved.Add(new SavedTransaction(await CreateAsync(planId, create, cancellationToken), create.ImportId));
+            }
+            catch (YnabApiException exception) when (exception.Status == HttpStatusCode.Conflict)
+            {
+                // YNAB omits a duplicate import id from the batch answer instead of failing the batch;
+                // the applier retries it one at a time under a fresh id.
+            }
+        }
+
+        return saved;
     }
 
     public Task<YnabTransaction> DeleteAsync(
@@ -147,6 +175,12 @@ internal sealed class FakeGateway : IYnabGateway
     ) => Task.CompletedTask;
 
     public void Seed(YnabTransaction transaction) => _transactions.Add(transaction);
+
+    public FakeGateway WithAccount(YnabAccount account)
+    {
+        _accounts.Add(account);
+        return this;
+    }
 
     /// <summary>
     /// An import id YNAB still holds for a row that is gone: deleting a transaction does not release

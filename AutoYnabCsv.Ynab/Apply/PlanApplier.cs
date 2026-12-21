@@ -25,6 +25,12 @@ public sealed record ApplyResult(
 /// </summary>
 public static class PlanApplier
 {
+    /// <summary>
+    /// YNAB accepts a batch of new transactions in one request; keeping the chunk modest bounds both
+    /// the request and a retry after a partial failure.
+    /// </summary>
+    private const int CreateBatchSize = 100;
+
     public static async Task<ApplyResult> ApplyAsync(
         RepairPlan plan,
         IYnabGateway gateway,
@@ -98,38 +104,32 @@ public static class PlanApplier
         }
 
         var present = await PresentAsync(plan, gateway, cancellationToken);
-
+        var pending = new List<PlannedCreate>();
         foreach (var create in plan.Creates)
         {
-            try
+            var key = KeyOf(create);
+            if (present.TryGetValue(key, out var available) && available > 0)
             {
-                if (present.Contains(KeyOf(create)))
-                {
-                    // Reading before writing, because a create that succeeds is never refused, and a
-                    // second apply would then write the row again under the id it was given last time.
-                    alreadyThere++;
-                    continue;
-                }
-
-                var id = await WriteAsync(plan.PlanId, create, gateway, cancellationToken);
-
-                created++;
-                Journal.Append(
-                    journalPath,
-                    new JournalEntry(
-                        At: DateTimeOffset.UtcNow,
-                        Kind: JournalEntry.CreatedKind,
-                        Detail: $"{create.AccountName} {create.Date:yyyy-MM-dd} {create.Amount:0.00} {create.PayeeName}",
-                        TransactionId: id,
-                        Created: create,
-                        Deleted: null
-                    )
-                );
+                // One plan row consumes one existing row; a second identical plan row is still missing.
+                present[key] = available - 1;
+                alreadyThere++;
+                continue;
             }
-            catch (YnabApiException exception)
-            {
-                problems.Add($"create {create.Date:yyyy-MM-dd} {create.Amount:0.00} {create.PayeeName}: {exception.Message}");
-            }
+
+            pending.Add(create);
+        }
+
+        foreach (var batch in UniqueImportIds(pending).Chunk(CreateBatchSize))
+        {
+            var (batchCreated, batchProblems) = await WriteBatchAsync(
+                plan.PlanId,
+                batch,
+                gateway,
+                journalPath,
+                cancellationToken
+            );
+            created += batchCreated;
+            problems.AddRange(batchProblems);
         }
 
         foreach (var change in plan.Categories)
@@ -164,13 +164,13 @@ public static class PlanApplier
     /// per row, and the only reliable question to ask — an import id says what a row was written under,
     /// not whether the row is there.
     /// </summary>
-    private static async Task<HashSet<string>> PresentAsync(
+    private static async Task<Dictionary<string, int>> PresentAsync(
         RepairPlan plan,
         IYnabGateway gateway,
         CancellationToken cancellationToken
     )
     {
-        var present = new HashSet<string>(StringComparer.Ordinal);
+        var present = new Dictionary<string, int>(StringComparer.Ordinal);
 
         foreach (var month in plan.Creates.Select(create => new DateOnly(create.Date.Year, create.Date.Month, 1)).Distinct())
         {
@@ -183,12 +183,122 @@ public static class PlanApplier
 
             foreach (var transaction in transactions)
             {
-                present.Add(KeyOf(transaction.AccountId, transaction.Date, transaction.Amount));
+                var key = KeyOf(transaction.AccountId, transaction.Date, transaction.Amount);
+                present[key] = present.GetValueOrDefault(key) + 1;
             }
         }
 
         return present;
     }
+
+    /// <summary>
+    /// Two identical bank rows on one day produce the same deterministic import id. YNAB holds one
+    /// row per import id, so each later duplicate is sent under its own suffix and both land.
+    /// </summary>
+    private static IReadOnlyList<PlannedCreate> UniqueImportIds(IReadOnlyList<PlannedCreate> creates)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var unique = new List<PlannedCreate>(creates.Count);
+
+        foreach (var create in creates)
+        {
+            var next = seen.Add(create.ImportId) ? create : create with { ImportId = TakenAgain(create.ImportId) };
+            seen.Add(next.ImportId);
+            unique.Add(next);
+        }
+
+        return unique;
+    }
+
+    private static async Task<(int Created, IReadOnlyList<string> Problems)> WriteBatchAsync(
+        string planId,
+        IReadOnlyList<PlannedCreate> creates,
+        IYnabGateway gateway,
+        string journalPath,
+        CancellationToken cancellationToken
+    )
+    {
+        var problems = new List<string>();
+        var created = 0;
+        var sent = creates.Select(Prepared).ToArray();
+        IReadOnlyList<SavedTransaction> saved;
+
+        try
+        {
+            saved = await gateway.CreateManyAsync(planId, sent, cancellationToken);
+        }
+        catch (YnabApiException)
+        {
+            // One bad row should not lose the rest of the batch; write them one at a time so the
+            // good rows still land and each failure is named.
+            foreach (var create in creates)
+            {
+                created += await TryWriteOneAsync(planId, create, gateway, journalPath, problems, cancellationToken);
+            }
+
+            return (created, problems);
+        }
+
+        var idsByImport = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var transaction in saved)
+        {
+            if (transaction.ImportId is { } importId)
+            {
+                idsByImport[importId] = transaction.Id;
+            }
+        }
+
+        foreach (var create in creates)
+        {
+            if (idsByImport.TryGetValue(create.ImportId, out var id))
+            {
+                created++;
+                JournalCreated(journalPath, create, id);
+                continue;
+            }
+
+            // A duplicate import id is omitted from the bulk answer rather than failing the batch.
+            // Retry it individually so a burnt id gets its fresh suffix and the row still lands.
+            created += await TryWriteOneAsync(planId, create, gateway, journalPath, problems, cancellationToken);
+        }
+
+        return (created, problems);
+    }
+
+    private static async Task<int> TryWriteOneAsync(
+        string planId,
+        PlannedCreate create,
+        IYnabGateway gateway,
+        string journalPath,
+        List<string> problems,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var id = await WriteAsync(planId, Prepared(create), gateway, cancellationToken);
+            JournalCreated(journalPath, create, id);
+            return 1;
+        }
+        catch (YnabApiException exception)
+        {
+            problems.Add($"create {create.Date:yyyy-MM-dd} {create.Amount:0.00} {create.PayeeName}: {exception.Message}");
+            return 0;
+        }
+    }
+
+    private static void JournalCreated(string journalPath, PlannedCreate create, string id) =>
+        Journal.Append(
+            journalPath,
+            new JournalEntry(
+                At: DateTimeOffset.UtcNow,
+                Kind: JournalEntry.CreatedKind,
+                Detail: $"{create.AccountName} {create.Date:yyyy-MM-dd} {create.Amount:0.00} {create.PayeeName}",
+                TransactionId: id,
+                Created: create,
+                Deleted: null
+            )
+        );
 
     private static string KeyOf(PlannedCreate create) => KeyOf(create.AccountId, create.Date, create.Amount);
 
@@ -213,11 +323,7 @@ public static class PlanApplier
         CancellationToken cancellationToken
     )
     {
-        // The API refuses a payee that starts with one of its own internal names, and it says so only
-        // after the row is sent. A row that is not a transfer therefore names the far side plainly.
-        var sent = create.TransferAccountId is null
-            ? create with { PayeeName = TransferNaming.WithoutPrefix(create.PayeeName) }
-            : create;
+        var sent = Prepared(create);
 
         try
         {
@@ -228,6 +334,15 @@ public static class PlanApplier
             return await gateway.CreateAsync(planId, sent with { ImportId = TakenAgain(sent.ImportId) }, cancellationToken);
         }
     }
+
+    /// <summary>
+    /// The API refuses a payee that starts with one of its own internal names, and it says so only
+    /// after the row is sent. A row that is not a transfer therefore names the far side plainly.
+    /// </summary>
+    private static PlannedCreate Prepared(PlannedCreate create) =>
+        create.TransferAccountId is null
+            ? create with { PayeeName = TransferNaming.WithoutPrefix(create.PayeeName) }
+            : create;
 
     /// <summary>
     /// An import id YNAB accepts (at most 36 characters) that no row of ours has held before. It has

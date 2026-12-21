@@ -63,8 +63,10 @@ dotnet run --project AutoYnabCsv.ConsoleApp -- ynab reconcile \
 matters yet.
 
 **You are safe to walk away here.** This step only reads. In the editor, `ynab_catchup` answers the
-same question as a compact health summary (match rate, missing rows by month, divergence dates and
-adjustment balances), and `ynab_categorization` says how much spending still needs a category.
+same question as a compact health summary and a per-account **what to do** list, using each export's
+closing total and date and the last bank/plan transaction dates (plus match rate, missing rows by
+month, divergence dates and adjustment balances), `ynab_categorization` says how much spending still
+needs a category, and `ynab_gaps` finds quiet stretches of 5+ days without transactions in an account.
 
 *Cheaper check while you iterate:* `ynab balances` asks YNAB for the balance of every account — **one
 request** — and you compare it with the closing balance each export prints. A snapshot costs one

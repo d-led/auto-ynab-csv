@@ -38,6 +38,16 @@ public interface IYnabGateway
     /// <summary>Creates one transaction and returns its id; a repeated import id returns the first one.</summary>
     Task<string> CreateAsync(string planId, Apply.PlannedCreate create, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Creates several transactions in one request. YNAB returns the saved rows with their import ids,
+    /// so the caller can tell what was written and journal it; duplicate import ids are left unsaved.
+    /// </summary>
+    Task<IReadOnlyList<SavedTransaction>> CreateManyAsync(
+        string planId,
+        IReadOnlyList<Apply.PlannedCreate> creates,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Deletes one transaction and returns what it was, so it can be put back.</summary>
     Task<YnabTransaction> DeleteAsync(string planId, string transactionId, CancellationToken cancellationToken = default);
 

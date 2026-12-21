@@ -52,7 +52,7 @@ internal sealed class StubHandler : HttpMessageHandler
     }
 
     /// <summary>The API's own answer, written the way the API writes it.</summary>
-    private static string OneTransaction(string id) =>
+    internal static string OneTransaction(string id) =>
         JsonSerializer.Serialize(
             new
             {
@@ -93,6 +93,47 @@ public class YnabApiWriteTest
 
         Assert.AreEqual(500, memo.Length);
         StringAssert.EndsWith(memo, "…");
+    }
+
+    [TestMethod]
+    public async Task ACreatedTransferUsesTheTargetTransferPayeeId()
+    {
+        var handler = new StubHandler(
+            HttpStatusCode.OK,
+            """
+            {
+              "data": {
+                "accounts": [
+                  {
+                    "id": "acc-a", "name": "DKB Giro", "type": "checking", "on_budget": true,
+                    "closed": false, "balance": 0, "cleared_balance": 0, "uncleared_balance": 0,
+                    "transfer_payee_id": "payee-a"
+                  },
+                  {
+                    "id": "acc-b", "name": "N26", "type": "checking", "on_budget": true,
+                    "closed": false, "balance": 0, "cleared_balance": 0, "uncleared_balance": 0,
+                    "transfer_payee_id": "payee-b"
+                  }
+                ]
+              }
+            }
+            """
+        );
+        handler.Answer(HttpStatusCode.OK, StubHandler.OneTransaction(StubHandler.NewId));
+        var api = new YnabApi(new HttpClient(handler), "token");
+
+        var id = await api.CreateAsync(
+            "plan-1",
+            Planned("transfer memo") with { PayeeName = string.Empty, TransferAccountId = "acc-b" }
+        );
+
+        Assert.AreEqual(StubHandler.NewId, id);
+        Assert.AreEqual("GET", handler.Requests[0].Method);
+        Assert.AreEqual("POST", handler.Requests[1].Method);
+        var sent = JsonDocument.Parse(handler.Requests[1].Body).RootElement.GetProperty("transaction");
+        Assert.AreEqual("payee-b", sent.GetProperty("payee_id").GetString(), "YNAB wants the target account's transfer payee");
+        Assert.IsFalse(sent.TryGetProperty("transfer_account_id", out _), "the save schema ignores transfer_account_id");
+        Assert.IsFalse(sent.TryGetProperty("payee_name", out _), "a transfer names no ordinary payee");
     }
 
     [TestMethod]
@@ -140,6 +181,49 @@ public class YnabApiWriteTest
         var sent = TransactionOf(handler);
         Assert.AreEqual("acc-b", sent.GetProperty("account_id").GetString());
         Assert.AreEqual(1, sent.EnumerateObject().Count(), "a move rewrites nothing else on the row");
+    }
+
+    [TestMethod]
+    public async Task CreatingSeveralTransactionsSendsOneBatchAndReturnsTheirIds()
+    {
+        var handler = new StubHandler(
+            HttpStatusCode.OK,
+            """
+            {
+              "data": {
+                "transaction_ids": ["t-a", "t-b"],
+                "transactions": [
+                  {
+                    "id": "t-a", "date": "2026-10-23", "amount": -45810,
+                    "account_id": "acc-a", "account_name": "DKB Giro",
+                    "cleared": "cleared", "approved": false, "import_id": "id-a"
+                  },
+                  {
+                    "id": "t-b", "date": "2026-10-24", "amount": -19710,
+                    "account_id": "acc-a", "account_name": "DKB Giro",
+                    "cleared": "cleared", "approved": false, "import_id": "id-b"
+                  }
+                ],
+                "server_knowledge": 2
+              }
+            }
+            """
+        );
+        var api = new YnabApi(new HttpClient(handler), "token");
+
+        var saved = await api.CreateManyAsync(
+            "plan-1",
+            [Planned("first") with { ImportId = "id-a" }, Planned("second") with { ImportId = "id-b" }]
+        );
+
+        Assert.AreEqual(1, handler.Requests.Count, "the whole chunk is one request");
+        Assert.AreEqual("POST", handler.Requests.Single().Method);
+        var sent = JsonDocument.Parse(handler.Requests.Single().Body).RootElement.GetProperty("transactions");
+        Assert.AreEqual(2, sent.GetArrayLength());
+        Assert.AreEqual("id-a", sent[0].GetProperty("import_id").GetString());
+        Assert.AreEqual("t-a", saved[0].Id);
+        Assert.AreEqual("id-a", saved[0].ImportId);
+        Assert.AreEqual("t-b", saved[1].Id);
     }
 
     [TestMethod]

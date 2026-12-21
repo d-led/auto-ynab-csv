@@ -103,6 +103,12 @@ public class SnapshotFilesTest
         public Task<string> CreateAsync(string planId, AutoYnabCsv.Ynab.Apply.PlannedCreate create, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<IReadOnlyList<AutoYnabCsv.Ynab.Contracts.SavedTransaction>> CreateManyAsync(
+            string planId,
+            IReadOnlyList<AutoYnabCsv.Ynab.Apply.PlannedCreate> creates,
+            CancellationToken cancellationToken = default
+        ) => throw new NotSupportedException();
+
         public Task<YnabTransaction> DeleteAsync(string planId, string transactionId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 

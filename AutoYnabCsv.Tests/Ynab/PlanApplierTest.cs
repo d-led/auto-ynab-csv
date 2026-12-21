@@ -15,6 +15,40 @@ public class PlanApplierTest
     }
 
     [TestMethod]
+    public async Task SeveralRowsAreWrittenInOneBatch()
+    {
+        var gateway = new FakeGateway();
+        var plan = Plan(
+            Create("2026-10-23", -45.81m),
+            Create("2026-10-24", -19.71m)
+        );
+
+        var result = await Apply(plan, gateway);
+
+        Assert.AreEqual(2, result.Created);
+        Assert.AreEqual(1, gateway.BatchCalls, "one request carries the whole batch, not one per row");
+    }
+
+    [TestMethod]
+    public async Task TwoIdenticalRowsAreBothWritten()
+    {
+        var gateway = new FakeGateway();
+
+        var result = await Apply(
+            Plan(Create("2026-10-28", -1.30m), Create("2026-10-28", -1.30m)),
+            gateway
+        );
+
+        Assert.AreEqual(2, result.Created, "both copies of the same movement belong in the plan");
+        Assert.AreEqual(2, gateway.Transactions.Count);
+        Assert.AreEqual(
+            2,
+            gateway.Transactions.Select(transaction => transaction.ImportId).Distinct().Count(),
+            "YNAB keeps one row per import id, so each copy needs its own"
+        );
+    }
+
+    [TestMethod]
     public async Task ApplyingTheSamePlanTwiceAddsNothingTheSecondTime()
     {
         var gateway = new FakeGateway();
@@ -144,6 +178,17 @@ public class PlanApplierTest
             Categories: [],
             Notes: [],
             Moves: move is null ? [] : [move]
+        );
+
+    private static RepairPlan Plan(params PlannedCreate[] creates) =>
+        new(
+            PlanId: "plan-1",
+            CreatedAt: new DateTimeOffset(2026, 10, 25, 12, 0, 0, TimeSpan.Zero),
+            Creates: creates,
+            Deletes: [],
+            Categories: [],
+            Notes: [],
+            Moves: []
         );
 
     private static PlannedCreate Create(string day, decimal amount) =>

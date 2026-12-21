@@ -351,6 +351,117 @@ public class YnabToolsTest
         );
 
     [TestMethod]
+    public void TransactionGapsAreAnsweredFromASnapshotOffline()
+    {
+        var folder = TempFolder();
+        SnapshotStore.Save(
+            Sample.Snapshot(Sample.T("t1", "2026-10-25", -25m, "Shop")),
+            folder
+        );
+
+        var answer = YnabTools.Gaps(folder);
+
+        StringAssert.Contains(answer, "# Transaction gaps — Household");
+        StringAssert.Contains(answer, "threshold 5 day(s)");
+    }
+
+    [TestMethod]
+    public void AnAdjustmentPreviewShowsWhatWouldBeCreated()
+    {
+        var answer = YnabTools.AdjustmentAnswer(
+            "plan-1",
+            "journal.jsonl",
+            AdjustmentOutcome(),
+            "secret"
+        );
+
+        StringAssert.Contains(answer, "# adjustment preview");
+        StringAssert.Contains(answer, "amount:      71.20");
+        StringAssert.Contains(answer, "Balance adjustment");
+        StringAssert.Contains(answer, "Dry run");
+    }
+
+    [TestMethod]
+    public void AnAppliedAdjustmentNamesTheJournal()
+    {
+        var answer = YnabTools.AdjustmentAnswer(
+            "plan-1",
+            "journal.jsonl",
+            AdjustmentOutcome(new ApplyResult(1, 0, 0, 0, 0, [])),
+            "secret"
+        );
+
+        StringAssert.Contains(answer, "# adjustment created");
+        StringAssert.Contains(answer, "journal:     journal.jsonl");
+    }
+
+    [TestMethod]
+    public void AnAdjustmentAlreadyThereIsNotCreatedAgain()
+    {
+        var answer = YnabTools.AdjustmentAnswer(
+            "plan-1",
+            "journal.jsonl",
+            AdjustmentOutcome(new ApplyResult(0, 1, 0, 0, 0, [])),
+            "secret"
+        );
+
+        StringAssert.Contains(answer, "# adjustment already there");
+        StringAssert.Contains(answer, "nothing was created");
+    }
+
+    [TestMethod]
+    public void AFailedAdjustmentReportsTheProblemAndRedactsTheToken()
+    {
+        var answer = YnabTools.AdjustmentAnswer(
+            "plan-1",
+            "journal.jsonl",
+            AdjustmentOutcome(new ApplyResult(0, 0, 0, 0, 0, ["refused for secret"])),
+            "secret"
+        );
+
+        StringAssert.Contains(answer, "# adjustment failed");
+        StringAssert.Contains(answer, "Not applied");
+        Assert.IsFalse(answer.Contains("secret", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DoNotParallelize] // the environment is the process's, not the test's
+    public async Task ACreateAdjustmentWithoutATokenSaysWhatIsMissing()
+    {
+        var before = Environment.GetEnvironmentVariable("YNAB_TOKEN");
+        Environment.SetEnvironmentVariable("YNAB_TOKEN", null);
+
+        try
+        {
+            var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                YnabTools.CreateAdjustment(Sample.Giro.Id, 1m, planId: "plan-1")
+            );
+
+            StringAssert.Contains(failure.Message, "YNAB_TOKEN is not set");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("YNAB_TOKEN", before);
+        }
+    }
+
+    private static BalanceAdjustmentOutcome AdjustmentOutcome(ApplyResult? result = null) =>
+        new(
+            Sample.Giro,
+            new PlannedCreate(
+                Sample.Giro.Id,
+                Sample.Giro.Name,
+                new DateOnly(2026, 10, 25),
+                new Money(71.20m),
+                "Balance adjustment",
+                "explained residual",
+                "ayc-20261025-123456789abc",
+                CategoryId: null
+            ),
+            result
+        );
+
+    [TestMethod]
     [DoNotParallelize] // the environment is the process's, not the test's
     public async Task AMemoPatchWithoutATokenSaysWhatIsMissing()
     {

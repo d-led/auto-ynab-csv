@@ -4,6 +4,8 @@ namespace AutoYnabCsv.Ynab.Contracts;
 /// One booked movement in the plan. A transfer carries the account on the other side, which is
 /// what makes it distinguishable from a payment to a person with the same amount and day.
 /// </summary>
+public sealed record SavedTransaction(string Id, string? ImportId);
+
 public sealed record YnabTransaction(
     string Id,
     DateOnly Date,

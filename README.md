@@ -561,8 +561,8 @@ over MCP rather than as more commands.
 2. **Something to read.** The read-only tools report on files the console app produced earlier, so run
    `ynab snapshot` (and `ynab reconcile`, `ynab plan`, `ynab apply`) at least once. The default
    locations are `artifacts/ynab/<stamp>/` and `artifacts/ynab/journal-*.jsonl`; both are git-ignored
-   and never committed. `ynab_update_memo` is the one write tool; it needs `YNAB_TOKEN` and a plan
-   (`planId` or the `plan=` line in `accounts.txt`). `ynab_update_memo` is the one write tool; it needs `YNAB_TOKEN` and a plan
+   and never committed. `ynab_update_memo` and `ynab_create_adjustment` are the write tools; they
+   need `YNAB_TOKEN` and a plan (`planId` or the `plan=` line in `accounts.txt`). `ynab_update_memo` is the one write tool; it needs `YNAB_TOKEN` and a plan
    (`planId` or the `plan=` line in `accounts.txt`).
 3. **Your account mapping, one file, outside the repository.** The same file `scripts/check.sh` reads:
 
@@ -648,24 +648,29 @@ server reports, says how old it is.
 | `ynab_accounts` | `snapshotFolder` | the accounts of a snapshot and the balance each holds |
 | `ynab_exports` | `exportsFolder` | what a folder of exports contains: account, period, declared balance, rows |
 | `ynab_reconcile` | `snapshotFolder`, `exportsFolder`, optional `accounts` / `ownIbans` / `expectedBalances` | the full report: balances, missing and extra rows, where the ledgers diverge |
-| `ynab_catchup` | `snapshotFolder`, `exportsFolder`, optional `accounts` / `ownIbans` / `expectedBalances` / `largest` | one-screen catch-up health: verdict, match rate, balance differences, missing/extra rows by month, divergence dates, unapproved/uncleared counts, adjustment balances to consolidate later |
+| `ynab_catchup` | `snapshotFolder`, `exportsFolder`, optional `accounts` / `ownIbans` / `expectedBalances` / `largest` | what to do and on which accounts: verdict, each export's closing total and date, last bank/plan transaction dates, match rate, missing/extra rows by month, divergence dates, unapproved/uncleared counts, adjustment balances to consolidate later |
 | `ynab_categorization` | `snapshotFolder`, optional `largest` | how much spending still has no category, what history can file confidently, and the largest rows still needing a decision |
+| `ynab_gaps` | `snapshotFolder`, optional `thresholdDays` / `largest` / `account` | stretches of at least `thresholdDays` (default 5) with no transactions per account, including the open tail to the snapshot day |
 | `ynab_plan` | `planPath`, optional `largest` | a repair plan as tables instead of JSON — add, move, remove |
 | `ynab_journal` | `journalPath`, optional `newest` | what an apply did, counted and listed |
 | `ynab_update_memo` | `transactionId`, `memo`, optional `planId` / `journalPath` / `apply` | preview or patch one transaction's memo; needs `YNAB_TOKEN`, dry run unless `apply=true` |
+| `ynab_create_adjustment` | `account` (id or exact name), `amount` (signed), optional `date` / `memo` / `planId` / `journalPath` / `apply` | preview or create one `Balance adjustment` transaction; needs `YNAB_TOKEN`, dry run unless `apply=true`, journaled for undo |
 
 `ynab_reconcile` and `ynab_catchup` take only the two folders when your settings file is in place;
 the three optional arguments (`["Girokonto · 0002=<id>", …]`) override what the file says for one
-call. `ynab_catchup` only reports the historical adjustment balances; consolidating them remains a
-separate step.
+call. `ynab_catchup` reports the historical adjustment balances without consolidating them and
+names the next action per account; `ynab_create_adjustment` is the explicit single-row correction,
+with a preview and journal. If the API allowance is exhausted, log in to YNAB in the built-in
+browser and use the UI as the fallback.
 
 ### What it will not do
 
-The read-only tools never write and never call the API: no tool creates, moves or deletes a
-transaction, and none of them spends a request from the hourly allowance. `ynab_update_memo` is the
-single deliberate exception: it reads the transaction to show the old memo, patches only its memo
-when `apply=true`, and journals the previous value for `ynab undo`. It needs `YNAB_TOKEN`; for many
-rows use `auto-ynab-csv ynab enrich`, which computes them from the mail evidence first.
+The read-only tools never write and never call the API: no tool deletes or moves a transaction, and
+none of them spends a request from the hourly allowance. `ynab_update_memo` and
+`ynab_create_adjustment` are the deliberate write tools: both need `YNAB_TOKEN`, are dry runs unless
+`apply=true`, and journal what they changed so `ynab undo` can restore it. Use them for one explained
+change; for many memo rows use `auto-ynab-csv ynab enrich`, which computes them from the mail
+evidence first.
 
 ## Structure
 

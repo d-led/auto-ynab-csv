@@ -27,6 +27,16 @@ public class RepairArithmeticTest
     }
 
     [TestMethod]
+    public void AKeptAdjustmentIsNotCountedAsRemovedInTheProjection()
+    {
+        var adjustment = Sample.T("adj", "2026-10-25", -50m, "Balance adjustment");
+        var account = AccountWith(exportBalance: 100m, planBalance: 50m, onlyInPlan: [adjustment]);
+
+        Assert.AreEqual(0m, account.RepairDelta, "the repair keeps a spelled-out adjustment");
+        Assert.AreEqual(-50m, account.DifferenceAfterRepair, "so the existing adjustment still leaves the account below the bank");
+    }
+
+    [TestMethod]
     public void RemovingADuplicateRaisesTheBalanceItWasInflating()
     {
         var account = AccountWith(
@@ -46,7 +56,8 @@ public class RepairArithmeticTest
         decimal exportBalance,
         decimal planBalance,
         BankRow? missing = null,
-        DuplicateOf? duplicate = null
+        DuplicateOf? duplicate = null,
+        IReadOnlyList<YnabTransaction>? onlyInPlan = null
     ) =>
         new(
             Account: new YnabAccount("acc", "DKB Giro", "checking", true, false, Money.Zero, Money.Zero, Money.Zero),
@@ -56,7 +67,7 @@ public class RepairArithmeticTest
             PlanBalanceAtCutoff: planBalance,
             Matches: [],
             MissingInPlan: missing is null ? [] : [missing],
-            OnlyInPlan: [],
+            OnlyInPlan: onlyInPlan ?? [],
             Duplicates: duplicate is null ? [] : [duplicate],
             Adjustments: [],
             ZeroAmountRows: [],

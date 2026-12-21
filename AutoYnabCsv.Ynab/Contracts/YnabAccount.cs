@@ -9,7 +9,8 @@ public sealed record YnabAccount(
     bool Closed,
     Money Balance,
     Money Cleared,
-    Money Uncleared
+    Money Uncleared,
+    string? TransferPayeeId = null
 )
 {
     /// <summary>Debt accounts, which YNAB treats as liabilities and budgets differently.</summary>

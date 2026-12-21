@@ -38,11 +38,15 @@ public sealed record AccountReconciliation(
     /// <summary>
     /// What the repair would do to the balance: the rows only the bank has are added, the ones only
     /// the plan has are removed, and a duplicate is a plan row that goes too — so it counts here,
-    /// even though it is reported apart from the unexplained extras.
+    /// even though it is reported apart from the unexplained extras. A correction that says out loud
+    /// it is an adjustment is kept by the repair, so it does not move this projection.
     /// </summary>
     public Money RepairDelta =>
         Money.Sum(MissingInPlan.Select(row => row.Amount))
-        - Money.Sum(OnlyInPlan.Select(transaction => transaction.Amount))
+        - Money.Sum(
+            OnlyInPlan.Where(transaction => !AdjustmentFinder.IsSpelledOut(transaction))
+                .Select(transaction => transaction.Amount)
+        )
         - Money.Sum(Duplicates.Select(duplicate => duplicate.Extra.Amount));
 
     public Money? DifferenceAfterRepair => Difference + RepairDelta;
