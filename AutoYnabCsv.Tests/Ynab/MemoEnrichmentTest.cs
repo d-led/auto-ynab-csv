@@ -34,6 +34,35 @@ public class MemoEnrichmentTest
     }
 
     [TestMethod]
+    public void AnExistingRicherProductMemoIsNotReplacedByAShorterOne()
+    {
+        var richer = "Order 000-0000000-0000001 · A complete product title that explains the category · AMZN Mktp DE";
+        var transaction = Transaction("t1", memo: richer);
+        var row = Row(enrichedMemo: "Order 000-0000000-0000001 · A complete… · AMZN Mktp DE", mailCount: 1);
+
+        var updates = MemoEnrichment.Plan([row], [Account()], [transaction]);
+
+        Assert.AreEqual(0, updates.Count, "an existing richer memo is already better");
+    }
+
+    [TestMethod]
+    public void AnOlderNoisyMemoIsReplacedByACleanFullProductMemo()
+    {
+        var transaction = Transaction(
+            "t1",
+            memo: "Order 000-0000000-0000001 · Return or replace items in Your Orders · Product... · AMZN Mktp DE"
+        );
+        var row = Row(
+            enrichedMemo: "Order 000-0000000-0000001 · A complete product title · AMZN Mktp DE",
+            mailCount: 1
+        );
+
+        var updates = MemoEnrichment.Plan([row], [Account()], [transaction]);
+
+        Assert.AreEqual(1, updates.Count, "boilerplate and abbreviated fragments give way to the whole title");
+    }
+
+    [TestMethod]
     public void ARowWhoseMemoAlreadySaysTheSameThingIsNotUpdated()
     {
         var transaction = Transaction("t1", memo: "Kaufland: Milch, Brot");

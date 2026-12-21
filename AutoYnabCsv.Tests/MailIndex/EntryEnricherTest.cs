@@ -343,11 +343,10 @@ public class EntryEnricherTest
         var enriched = EntryEnricher.Of(Entry("Amazon", 45.00m), mail);
 
         Assert.IsFalse(enriched.Memo.Contains("more", StringComparison.OrdinalIgnoreCase));
-        StringAssert.Contains(enriched.Memo, "Messingdrahtbürste");
-        StringAssert.Contains(enriched.Memo, "Reislöffel");
-        StringAssert.Contains(enriched.Memo, "Drahtbürsten");
-        StringAssert.Contains(enriched.Memo, "Antirutschmatte");
-        StringAssert.Contains(enriched.Memo, "Servierlöffel");
+        foreach (var product in products)
+        {
+            StringAssert.Contains(enriched.Memo, product, "product titles stay whole in a basket");
+        }
     }
 
     [TestMethod]

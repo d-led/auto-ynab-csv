@@ -24,12 +24,6 @@ public static class EntryEnricher
 
     private const int MaxItems = 6;
 
-    /// <summary>
-    /// A multi-item parcel shortens each long title so several products fit in one memo; a single
-    /// product keeps its whole title.
-    /// </summary>
-    private const int MaxItemLength = 60;
-
     private const string Separator = " · ";
     private const string Cut = "…";
 
@@ -132,10 +126,7 @@ public static class EntryEnricher
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var products = Products(bought);
-        var listed = products
-            .Take(MaxItems)
-            .Select(name => products.Count > 1 ? Brief(name) : name)
-            .ToArray();
+        var listed = products.Take(MaxItems).ToArray();
 
         if (listed.Length > 0)
         {
@@ -161,22 +152,6 @@ public static class EntryEnricher
 
     private static bool CutShort(string name) =>
         name.EndsWith('…') || name.EndsWith("...", StringComparison.Ordinal);
-
-    private static string Brief(string name) =>
-        name.Length <= MaxItemLength ? name : CutAtWord(name);
-
-    private static string CutAtWord(string name)
-    {
-        var room = MaxItemLength - Cut.Length;
-        var head = name[..room];
-        var space = head.LastIndexOf(' ');
-        if (space > room / 2)
-        {
-            head = head[..space];
-        }
-
-        return head.TrimEnd(' ', ',', ';', '·', '|', '-') + Cut;
-    }
 
     /// <summary>
     /// A memo is read on a phone in a bank app: a URL is noise there, and a link is not something

@@ -177,15 +177,39 @@ public static class MemoEnrichment
                 (Row: byKey[(pair.Row.SourceFile, pair.Row.Index)], pair.Transaction)
             )
             .Where(pair => pair.Row.MailCount > 0 && pair.Row.EnrichedMemo.Length > 0)
-            .Where(pair =>
-                !string.Equals(
-                    pair.Transaction.Memo ?? string.Empty,
-                    pair.Row.EnrichedMemo,
-                    StringComparison.Ordinal
-                )
-            )
+            .Where(pair => ShouldReplace(pair.Transaction.Memo ?? string.Empty, pair.Row.EnrichedMemo))
             .Select(pair => new MemoUpdate(pair.Transaction, pair.Row.EnrichedMemo, pair.Row.MailCount));
     }
+
+    /// <summary>
+    /// The mail fills a raw row and improves a short one; it never replaces a memo that already
+    /// carries a richer product list with a shorter version.
+    /// </summary>
+    private static bool ShouldReplace(string existing, string enriched)
+    {
+        if (string.Equals(existing, enriched, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (existing.Length == 0 || enriched.Length > existing.Length)
+        {
+            return true;
+        }
+
+        if (LooksNoisy(existing) && !LooksNoisy(enriched))
+        {
+            return true;
+        }
+
+        var existingHasHint = existing.Contains("Order ", StringComparison.Ordinal) || existing.Contains('·');
+        return !existingHasHint;
+    }
+
+    private static bool LooksNoisy(string memo) =>
+        memo.Contains("...", StringComparison.Ordinal)
+        || memo.Contains("Return or replace items", StringComparison.OrdinalIgnoreCase)
+        || memo.Contains("You have received a message from", StringComparison.OrdinalIgnoreCase);
 
     private static string DetailOf(YnabTransaction transaction) =>
         $"{transaction.AccountName} {transaction.Date:yyyy-MM-dd} {transaction.Amount} {transaction.Description}";
